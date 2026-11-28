@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using PrivateGateway.Client.Core.Platform;
 
 namespace PrivateGateway.Client.Service.Updates;
 
@@ -73,8 +74,10 @@ public static class MacUpdateInstaller
         var pidFile = Path.Combine(work, "pid");
         File.WriteAllText(script, Script);
         var label = "io.github.rvburov.private-gateway.update-" + Guid.NewGuid().ToString("N");
+        var job = Path.Combine(work, "job.plist");
+        File.WriteAllText(job, MacLaunchJob.Plist(label, ["/bin/sh", script, file, Application, owner, version, pidFile, label], log));
         var start = new ProcessStartInfo("/bin/launchctl") { UseShellExecute = false, RedirectStandardError = true };
-        foreach (var argument in new[] { "submit", "-l", label, "-o", log, "-e", log, "--", "/bin/sh", script, file, Application, owner, version, pidFile, label })
+        foreach (var argument in new[] { "bootstrap", "system", job })
         {
             start.ArgumentList.Add(argument);
         }

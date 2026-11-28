@@ -30,8 +30,14 @@ trap 'hdiutil detach "$mnt" -quiet 2> /dev/null || true; sudo rm -rf "$app"' EXI
 
 fail() {
   echo "НЕ ТАК: $*" >&2
+  if [ -n "${update_work:-}" ]; then
+    sudo launchctl print "system/$update_label" || true
+    sudo cat "$update_work/install.log" || true
+  fi
   exit 1
 }
+
+source scripts/tests/macos-launchd-smoke.sh
 
 [ -f "$dmg" ] || fail "нет $dmg"
 (cd artifacts/release && shasum -a 256 -c SHA256SUMS) || fail "суммы SHA256SUMS"
@@ -105,7 +111,7 @@ for _ in $(seq 1 50); do [ -S /var/run/private-gateway/ipc.sock ] && break; slee
 
 # Тот же помощник, что у обновления из окна: отдельное задание переживает замену службы.
 # Проверяем реальный DMG и установленную службу, затем отказ версии без изменения рабочего пакета.
-update_work=$(mktemp -d)
+update_work=$(sudo mktemp -d /private/var/tmp/pg-macos-update.XXXXXX)
 update_label="$label.update-smoke-$$"
 sudo chown root:wheel "$update_work"
 sudo chmod 700 "$update_work"
@@ -113,7 +119,7 @@ sudo cp desktop/src/Client.Service/Updates/mac-update.sh "$update_work/install.s
 run_update() {
   local expected=$1
   local image=${2:-"$PWD/$dmg"}
-  sudo launchctl submit -l "$update_label" -o "$update_work/install.log" -e "$update_work/install.log" -- \
+  bootstrap_root_job "$update_work/job.plist" "$update_label" "$update_work/install.log" \
     /bin/sh "$update_work/install.sh" "$image" "$app" "$(id -u)" "$expected" "$update_work/pid" "$update_label"
   for _ in $(seq 1 180); do
     if sudo grep -q 'macOS update: result=' "$update_work/install.log" 2>/dev/null; then
@@ -160,27 +166,7 @@ codesign --verify --deep --strict "$app" || fail "после возврата п
 rm -rf "$failed_work"
 sudo rm -rf "$update_work"
 
-# Перезапуск из пользовательского процесса после root-помощника: ожидание работает без права kill,
-# а завершение процесса окна не снимает отдельное пользовательское задание launchd.
-relaunch_work=$(mktemp -d)
-relaunch_label="$label.relaunch-smoke-$$"
-cat > "$relaunch_work/window" <<EOF
-#!/bin/sh
-/usr/bin/touch "$relaunch_work/opened"
-EOF
-chmod 755 "$relaunch_work/window"
-sudo launchctl submit -l "$relaunch_label" -- /bin/sh -c \
-  'echo $$ > "$1/pid"; while [ ! -e "$1/finish" ]; do sleep 0.1; done; /bin/launchctl remove "$2"' \
-  sh "$relaunch_work" "$relaunch_label"
-for _ in $(seq 1 100); do [ -f "$relaunch_work/pid" ] && break; sleep 0.1; done
-[ -f "$relaunch_work/pid" ] || fail "нет PID root-помощника перезапуска"
-dotnet run scripts/tests/macos-relaunch-smoke.cs -- "$(cat "$relaunch_work/pid")" "$relaunch_work/window"
-sleep 1
-[ ! -e "$relaunch_work/opened" ] || fail "окно запущено до завершения root-помощника"
-touch "$relaunch_work/finish"
-for _ in $(seq 1 150); do [ -e "$relaunch_work/opened" ] && break; sleep 0.1; done
-[ -e "$relaunch_work/opened" ] || fail "перезапуск потерян после выхода процесса окна"
-sudo rm -rf "$relaunch_work"
+macos_relaunch_smoke
 
 test_package="artifacts/release/PrivateGateway-$version-$rid.pkg"
 if [ -f "$test_package" ]; then

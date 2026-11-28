@@ -580,7 +580,7 @@ macOS — пакет `/Applications/Private Gateway.app` и установлен
    себя, ответ — номер его процесса. Windows: `msiexec /i … /qn OWNER=<владелец службы>` от SYSTEM (без запроса UAC: служба
    ставит только подписанное). Linux: `systemd-run --scope` — `apt-get install --allow-downgrades` (нет apt — `dpkg -i`)
    или `rpm -U`: установщик живет в своей области systemd и переживает перезапуск службы. Вывод — в `updates/install.log`.
-   macOS: отдельное задание `launchctl submit` монтирует проверенный DMG только для чтения, сверяет подпись
+   macOS: отдельное задание `launchctl bootstrap system` монтирует проверенный DMG только для чтения, сверяет подпись
    целостности пакета, идентификатор и версию, копирует пакет во временную соседнюю папку и заменяет окно.
    Затем штатный `ServiceSetup --install --owner <uid>` обновляет службу из этого же пакета; при отказе
    возвращается прежнее окно, а ServiceSetup возвращает прежнюю службу. Вывод — `updates/install.log`.

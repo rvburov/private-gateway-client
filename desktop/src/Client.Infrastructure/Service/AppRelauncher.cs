@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using PrivateGateway.Client.Application.Updates;
+using PrivateGateway.Client.Contracts;
 using PrivateGateway.Client.Core.Platform;
 
 namespace PrivateGateway.Client.Infrastructure.Service;
@@ -38,10 +39,10 @@ public sealed class AppRelauncher(string? executable, int? windowPid = null) : I
 
     /// <summary>macOS: пользовательское задание launchd переживает закрытие окна, ждет root и открывает новый пакет.</summary>
     public static IReadOnlyList<string> MacArguments(int pid, string exe, string label, int? previousWindow = null) =>
-        ["submit", "-l", label, "--", "/bin/sh", "-c",
+        ["/bin/sh", "-c",
             "while /bin/ps -p \"$1\" -o pid= > /dev/null 2>&1 || { [ -n \"$4\" ] && /bin/ps -p \"$4\" -o pid= > /dev/null 2>&1; }; do sleep 1; done; "
             + "case \"$2\" in */Contents/MacOS/PrivateGateway) /usr/bin/open \"${2%/Contents/MacOS/PrivateGateway}\" ;; *) \"$2\" ;; esac; "
-            + "/bin/launchctl remove \"$3\"", "sh", pid.ToString(CultureInfo.InvariantCulture), exe, label,
+            + "if [ -n \"$6\" ]; then /bin/rm -rf \"$6\"; fi; /bin/launchctl bootout \"$5/$3\"", "sh", pid.ToString(CultureInfo.InvariantCulture), exe, label,
             previousWindow?.ToString(CultureInfo.InvariantCulture) ?? string.Empty];
 
     public void RelaunchAfter(int installerPid)
@@ -60,8 +61,13 @@ public sealed class AppRelauncher(string? executable, int? windowPid = null) : I
         }
         else if (OperatingSystem.IsMacOS())
         {
+            var label = MacAppIdentity.BundleIdentifier + ".relaunch-" + Guid.NewGuid().ToString("N");
+            var folder = Directory.CreateTempSubdirectory("PrivateGateway-relaunch-").FullName;
+            var domain = "gui/" + PeerCredentials.CurrentUid().ToString(CultureInfo.InvariantCulture);
+            var job = Path.Combine(folder, "job.plist");
+            File.WriteAllText(job, MacLaunchJob.Plist(label, [.. MacArguments(installerPid, executable, label, windowPid), domain, folder]));
             start = new ProcessStartInfo("/bin/launchctl") { RedirectStandardError = true };
-            foreach (var argument in MacArguments(installerPid, executable, MacAppIdentity.BundleIdentifier + ".relaunch-" + Guid.NewGuid().ToString("N"), windowPid))
+            foreach (var argument in new[] { "bootstrap", domain, job })
             {
                 start.ArgumentList.Add(argument);
             }

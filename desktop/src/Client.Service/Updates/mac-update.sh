@@ -32,7 +32,7 @@ finish() {
     /bin/rm -f "$pid_file"
     echo "macOS update: result=$result committed=$committed version=$version"
     # Задание отдельно от службы: переживает ее замену, затем удаляет собственную регистрацию.
-    /bin/launchctl remove "$label" 2>/dev/null || true
+    /bin/launchctl bootout "system/$label" 2>/dev/null || true
     exit "$result"
 }
 trap finish EXIT
