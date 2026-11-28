@@ -24,9 +24,14 @@ case "$owner" in ''|*[!0-9]*|0) echo 'Не удалось определить �
 POSTINSTALL
 chmod 755 "$work/scripts/postinstall"
 pkgbuild --analyze --root "$work/root" "$work/components.plist"
-/usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$work/components.plist"
-/usr/libexec/PlistBuddy -c 'Set :0:BundleVersionChecked false' "$work/components.plist"
-/usr/libexec/PlistBuddy -c 'Set :0:BundleOverwriteAction upgrade' "$work/components.plist"
+python3 - "$work/components.plist" <<'PY'
+import pathlib, plistlib, sys
+path = pathlib.Path(sys.argv[1])
+components = plistlib.loads(path.read_bytes())
+for component in components:
+    component.update(BundleIsRelocatable=False, BundleIsVersionChecked=False, BundleOverwriteAction="upgrade")
+path.write_bytes(plistlib.dumps(components))
+PY
 pkgbuild --root "$work/root" --component-plist "$work/components.plist" --scripts "$work/scripts" \
   --install-location / --identifier io.github.rvburov.private-gateway.test --version "${version%%-*}" \
   "artifacts/release/PrivateGateway-$version-$rid.pkg"

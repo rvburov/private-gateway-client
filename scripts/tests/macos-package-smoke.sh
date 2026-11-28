@@ -160,6 +160,28 @@ codesign --verify --deep --strict "$app" || fail "после возврата п
 rm -rf "$failed_work"
 sudo rm -rf "$update_work"
 
+# Перезапуск из пользовательского процесса после root-помощника: ожидание работает без права kill,
+# а завершение процесса окна не снимает отдельное пользовательское задание launchd.
+relaunch_work=$(mktemp -d)
+relaunch_label="$label.relaunch-smoke-$$"
+cat > "$relaunch_work/window" <<EOF
+#!/bin/sh
+/usr/bin/touch "$relaunch_work/opened"
+EOF
+chmod 755 "$relaunch_work/window"
+sudo launchctl submit -l "$relaunch_label" -- /bin/sh -c \
+  'echo $$ > "$1/pid"; while [ ! -e "$1/finish" ]; do sleep 0.1; done; /bin/launchctl remove "$2"' \
+  sh "$relaunch_work" "$relaunch_label"
+for _ in $(seq 1 100); do [ -f "$relaunch_work/pid" ] && break; sleep 0.1; done
+[ -f "$relaunch_work/pid" ] || fail "нет PID root-помощника перезапуска"
+dotnet run scripts/tests/macos-relaunch-smoke.cs -- "$(cat "$relaunch_work/pid")" "$relaunch_work/window"
+sleep 1
+[ ! -e "$relaunch_work/opened" ] || fail "окно запущено до завершения root-помощника"
+touch "$relaunch_work/finish"
+for _ in $(seq 1 150); do [ -e "$relaunch_work/opened" ] && break; sleep 0.1; done
+[ -e "$relaunch_work/opened" ] || fail "перезапуск потерян после выхода процесса окна"
+sudo rm -rf "$relaunch_work"
+
 test_package="artifacts/release/PrivateGateway-$version-$rid.pkg"
 if [ -f "$test_package" ]; then
   sudo installer -pkg "$test_package" -target / || fail "тестовый установщик PKG"
