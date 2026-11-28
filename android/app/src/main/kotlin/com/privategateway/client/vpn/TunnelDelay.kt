@@ -262,9 +262,13 @@ object ServerTcp {
         null
     }
 
-    /** Сеть под туннелем с выходом в интернет: проверенная Android — раньше непроверенной. */
+    /** Вне VPN — активная сеть Android; под туннелем проверенная физическая сеть раньше непроверенной. */
     fun underlying(context: Context): Network? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+        val active = manager.activeNetwork
+        if (active != null && manager.getNetworkCapabilities(active)?.let {
+            !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } == true) return active
         @Suppress("DEPRECATION")
         val all = manager.allNetworks
         val physical = all.mapNotNull { network ->

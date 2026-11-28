@@ -576,7 +576,7 @@ public sealed partial class CheckPageViewModel : ObservableObject, IDisposable
         if (problems.Count > 0)
         {
             var since = Protection.Status.Since;
-            AddProblems(problems.Where(entry => entry.Time >= since), "diag.report.problems");
+            AddProblems(problems.Where(entry => entry.Time >= since), "diag.report.currentProblems");
             AddProblems(problems.Where(entry => entry.Time < since), "diag.report.previousProblems");
         }
 

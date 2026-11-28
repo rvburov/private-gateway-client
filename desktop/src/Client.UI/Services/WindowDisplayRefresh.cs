@@ -95,7 +95,7 @@ public sealed class WindowDisplayRefresh : IDisposable
         }
 
         _queued = true;
-        // Вне обработчика AppKit и прохода разметки: displayIfNeeded может синхронно запустить отрисовку Avalonia.
+        // Вне обработчика AppKit и прохода разметки: CALayer.display синхронно запускает отрисовку Avalonia.
         _dispatcher.Post(Refresh, DispatcherPriority.Background);
     }
 

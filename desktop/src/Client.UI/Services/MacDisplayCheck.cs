@@ -56,8 +56,11 @@ internal static class MacDisplayCheck
             throw new InvalidOperationException("окно еще не получило размер поверхности");
         }
 
-        foreach (var factor in new[] { .5, 2d })
+        foreach (var factor in new[] { .5, 2d, .5, 2d, .5, 2d })
         {
+            // Рисование может пересоздать render target и заменить слой. Заимствованный
+            // указатель предыдущего кадра не используется после нативного обновления.
+            layer = Send(view, Selector("layer"));
             var wrong = new NativeSize(Math.Round(expected.Width * factor), Math.Round(expected.Height * factor));
             SendSetSize(layer, setSize, wrong);
             if (SendSize(layer, getSize) != wrong || wrong == expected)
@@ -66,7 +69,12 @@ internal static class MacDisplayCheck
             }
 
             MacDisplayRefresh.Refresh(window);
-            var actual = SendSize(layer, getSize);
+            var currentLayer = Send(view, Selector("layer"));
+            if (currentLayer == 0 || SendSelector(currentLayer, Selector("respondsToSelector:"), getSize) == 0)
+            {
+                throw new InvalidOperationException("после обновления нет настоящего Metal drawable");
+            }
+            var actual = SendSize(currentLayer, getSize);
             if (actual != expected)
             {
                 throw new InvalidOperationException($"drawable не восстановлен: {actual.Width}x{actual.Height}, ожидалось {expected.Width}x{expected.Height}");

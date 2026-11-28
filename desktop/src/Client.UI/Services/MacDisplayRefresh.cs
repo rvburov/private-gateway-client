@@ -40,7 +40,9 @@ internal static class MacDisplayRefresh
         // NSView получен на время этого вызова. После закрытия окна указатель не сохраняется и не используется.
         SendVoid(view, backing);
         var layer = Send(view, layerSelector);
-        var display = Selector("displayIfNeeded");
+        // Флаг needsDisplay мог быть снят параллельным кадром. Условный displayIfNeeded
+        // тогда пропускает главный поток и оставляет прежние PendingSize/PendingScaling Metal.
+        var display = Selector("display");
         if (layer != 0 && Responds(layer, display))
         {
             SendVoid(layer, display);

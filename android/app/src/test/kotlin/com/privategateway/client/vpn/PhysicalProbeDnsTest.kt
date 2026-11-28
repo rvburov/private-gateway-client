@@ -62,5 +62,13 @@ class PhysicalProbeDnsTest {
         assertEquals(validated, ServerTcp.underlying(context))
         assertEquals(listOf(if (validated == mobile) "203.0.113.53" else "198.51.100.53"), dns.current())
         assertNotEquals(before, dns.identity())
+
+        // После выключения VPN предпочтение снова у активной сети ОС, даже если другая
+        // физическая сеть еще хранит VALIDATED. Иначе замер мог незаметно уйти через мобильную сеть.
+        val active = physical.first()
+        shadow.setActiveNetworkInfo(if (active == wifi) wifiInfo else mobileInfo)
+        assertEquals(active, manager.activeNetwork)
+        assertEquals(active, ServerTcp.underlying(context))
+        assertEquals(listOf(if (active == mobile) "203.0.113.53" else "198.51.100.53"), dns.current())
     }
 }

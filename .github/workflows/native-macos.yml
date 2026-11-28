@@ -1,0 +1,39 @@
+name: Нативное окно macOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - desktop/src/Client.UI/Services/MacDisplay*.cs
+      - desktop/src/Client.UI/Services/MacStatusItem.cs
+      - scripts/tests/macos-tray-smoke.sh
+      - .github/workflows/native-macos.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: AppKit, Metal и проверка регрессий
+    runs-on: macos-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: dotnet
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        continue-on-error: true
+        with:
+          global-json-file: global.json
+      - if: steps.dotnet.outcome == 'failure'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.402
+      - name: Настоящее окно и возврат ошибок владения, разделителей и масштаба
+        run: scripts/tests/macos-tray-smoke.sh
