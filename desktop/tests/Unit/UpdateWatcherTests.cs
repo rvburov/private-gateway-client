@@ -26,6 +26,21 @@ public sealed class UpdateWatcherTests : IDisposable
 
     public void Dispose() => _watcher.Dispose();
 
+    [Theory]
+    [InlineData("0.4.2", false)]
+    [InlineData("0.4.1", false)]
+    [InlineData("0.4.3", true)]
+    public async Task An_older_service_cannot_offer_the_already_installed_window_again(string offered, bool available)
+    {
+        using var watcher = new UpdateWatcher(_gateway, _settings, _time, _relauncher, _feeds, currentVersion: "0.4.2");
+        _gateway.Offer = new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), offered);
+
+        await watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+
+        watcher.Offer.ShouldNotBeNull().State.ShouldBe(available ? UpdateState.Available : UpdateState.UpToDate);
+        watcher.Offer.Version.ShouldBe(available ? offered : null);
+    }
+
     [Fact]
     public void Checks_two_minutes_after_start_and_then_every_twelve_hours()
     {

@@ -9,16 +9,20 @@ using PrivateGateway.Client.Core.Updates;
 namespace PrivateGateway.Client.Service.Updates;
 
 /// <summary>Чем ставить обновление: файл выпуска (ключ манифеста) и файл, которым он ставится.</summary>
-/// <param name="Asset">Ключ файла в манифесте: win-x64-msi, linux-x64-deb, linux-x64-rpm.</param>
-/// <param name="Launch">Запустить установщик ОС для скачанного файла (путь, журнал установки) → номер процесса.</param>
-public sealed record UpdateKind(string Asset, Func<string, string, int> Launch);
+/// <param name="Asset">Ключ файла в манифесте: win-x64-msi, linux-x64-deb, linux-x64-rpm, osx-arm64-dmg, osx-x64-dmg.</param>
+/// <param name="Launch">Запустить установщик ОС для скачанного файла (путь, журнал установки, версия) → номер процесса.</param>
+public sealed record UpdateKind(string Asset, Func<string, string, string, int> Launch)
+{
+    public UpdateKind(string asset, Func<string, string, int> launch) : this(asset, (file, log, _) => launch(file, log)) { }
+}
 
 /// <summary>
 /// Обновление программы службой: файл своей ОС из подписанного манифеста — по ссылке-билету с адреса файлов сайта
 /// (<see cref="UpdateChecker.Link"/>) — скачивается в папку состояния службы (<c>updates</c>, пишет туда только служба)
 /// и сверяется с манифестом — размер и SHA-256; потом установщик ОС запускается отдельно от службы — он заменит и ее
 /// (MSI и пакеты Linux ставят службу атомарно, ServiceSetup). Ставит только установленная служба программы,
-/// поставленной установщиком: у архива, службы пользователя и macOS <see cref="Kind"/> — null, окно ведет на сайт.
+/// поставленной установщиком; на macOS — пакет в /Applications с установленной службой. У архива и службы пользователя
+/// <see cref="Kind"/> — null, окно ведет на сайт.
 /// </summary>
 public sealed class UpdateInstaller(HttpClient http, string folder, UpdateKind? kind, ServiceJournal journal, TimeProvider? time = null)
 {
@@ -45,11 +49,20 @@ public sealed class UpdateInstaller(HttpClient http, string folder, UpdateKind? 
 
     /// <summary>
     /// Как поставлена программа на этой машине: Windows — MSI (ключ реестра его ярлыка), Linux — пакет .deb (dpkg его
-    /// знает) или .rpm (rpm его знает). Только для установленной службы с правами; иначе — null.
+    /// знает) или .rpm (rpm его знает), macOS — пакет в /Applications. Только для установленной службы с правами; иначе — null.
     /// </summary>
     public static UpdateKind? ForThisMachine(bool installedService, string? ownerSid)
     {
-        if (!installedService || !Environment.IsPrivilegedProcess || RuntimeInformation.OSArchitecture != Architecture.X64)
+        if (!installedService || !Environment.IsPrivilegedProcess)
+        {
+            return null;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            return MacUpdateInstaller.ForThisMachine(ownerSid);
+        }
+        if (RuntimeInformation.OSArchitecture != Architecture.X64)
         {
             return null;
         }
@@ -163,7 +176,7 @@ public sealed class UpdateInstaller(HttpClient http, string folder, UpdateKind? 
             throw new IOException("обновление не скачано или файл не совпадает с манифестом");
         }
 
-        var pid = kind.Launch(file, Path.Combine(folder, "install.log"));
+        var pid = kind.Launch(file, Path.Combine(folder, "install.log"), manifest.Version);
         journal.Add(JournalLevel.Info, "update", $"Ставится обновление {manifest.Version}: установщик ОС, процесс {pid}");
         return pid;
     }

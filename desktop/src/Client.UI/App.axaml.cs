@@ -130,7 +130,7 @@ public partial class App : Avalonia.Application
     public static ServiceProvider BuildServices(AppPaths paths, Action<IServiceCollection>? overrides = null, bool demo = false)
     {
         var services = new ServiceCollection()
-            .AddClientApplication()
+            .AddClientApplication(AppInfo.Version)
             .AddClientInfrastructure(paths, demo);
         services.AddSingleton<ToastViewModel>();
         services.AddSingleton<OverlayViewModel>();

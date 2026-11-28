@@ -22,6 +22,7 @@
   <!-- Открытые ключи подписи обновлений: служба ставит только выпуск с манифестом, подписанным одним из них. -->
   <ItemGroup>
     <EmbeddedResource Include="../../../shared/update/keys/*.pem" LogicalName="update-keys/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Updates/mac-update.sh" LogicalName="mac-update.sh" />
   </ItemGroup>
 
   <ItemGroup>

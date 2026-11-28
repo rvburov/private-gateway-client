@@ -47,12 +47,17 @@ on:
       version:
         description: Версия (SemVer); пусто — из Directory.Build.props
         default: ''
+      test_macos:
+        description: Только тестовый установщик macOS Apple Silicon, без публикации
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   publish:
+    if: ${{ inputs.test_macos != true }}
     name: Выпуск (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -208,4 +213,54 @@ jobs:
         with:
           name: release-${{ runner.os }}${{ matrix.artifact_suffix }}
           path: artifacts/release/
+          if-no-files-found: error
+
+  macos_test:
+    name: Тестовый установщик macOS Apple Silicon
+    if: ${{ inputs.test_macos == true }}
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: dotnet
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        continue-on-error: true
+        with:
+          global-json-file: global.json
+      - if: steps.dotnet.outcome == 'failure'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.402
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Версия тестовой сборки
+        id: version
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          [[ "$INPUT" =~ ^[0-9]+\.[0-9]+\.[0-9]+-test\.[0-9]+$ ]] || { echo 'Нужна версия X.Y.Z-test.N' >&2; exit 1; }
+          echo "version=$INPUT" >> "$GITHUB_OUTPUT"
+      - name: Сборка и установщики
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          scripts/publish.sh "$VERSION"
+          scripts/tests/release-smoke.sh "$VERSION"
+          scripts/package-macos.sh "$VERSION"
+          bash scripts/package-macos-test.sh "$VERSION"
+      - name: Установка, обновление окна и службы, отказ неподходящего образа
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/tests/macos-package-smoke.sh "$VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macOS-Apple-Silicon-test-${{ steps.version.outputs.version }}
+          path: |
+            artifacts/release/*.pkg
+            artifacts/release/*.dmg
+            artifacts/release/SHA256SUMS
           if-no-files-found: error

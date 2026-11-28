@@ -24,6 +24,16 @@ namespace PrivateGateway.Client.Tests.UI;
 public sealed class AboutPageTests : WindowHarness
 {
     [AvaloniaFact]
+    public void An_old_service_does_not_offer_the_current_window_version_as_an_update()
+    {
+        var (window, page, _) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), AppInfo.Version) { Installable = true });
+
+        page.Update.ShouldBe(UpdateView.UpToDate);
+        Find<Button>(window, "UpdateNow").IsEffectivelyVisible.ShouldBeFalse();
+        Text(window, "UpdatesText").ShouldNotBeNull().ShouldContain("У вас последняя версия " + AppInfo.Version);
+    }
+
+    [AvaloniaFact]
     public void Shows_the_version_honest_component_states_and_privacy()
     {
         var (window, shell, _) = OpenAbout();
@@ -47,13 +57,13 @@ public sealed class AboutPageTests : WindowHarness
     [AvaloniaFact]
     public void Signed_update_the_service_cannot_install_is_downloaded_from_the_site_and_waits_for_later()
     {
-        // macOS и архив: служба не ставит — «Скачать на сайте» ведет на страницу загрузок сайта, а не на заметки манифеста.
-        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0",
+        // Переносимый архив без установленной службы: «Скачать на сайте» ведет на загрузки, а не на заметки манифеста.
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0",
             ["Быстрее переподключение после сна", "Новые правила маршрутизации по сайтам", "Исправления в проверке утечек DNS"],
-            new Uri("https://example.org/notes/0.2.0")));
+            new Uri("https://example.org/notes/99.0.0")));
 
         service.UpdateChecks.ShouldBe([(UpdateChannel.Stable, false)], "открыли «О программе» — спросили службу");
-        Text(window, "UpdatesTitle").ShouldBe("Доступно обновление 0.2.0");
+        Text(window, "UpdatesTitle").ShouldBe("Доступно обновление 99.0.0");
         page.UpdateHighlights.Count.ShouldBe(3);
         Find<TextBlock>(window, "UpdateSigned").IsEffectivelyVisible.ShouldBeTrue("подпись манифеста проверила служба");
         Find<TextBlock>(window, "UpdatesText").IsEffectivelyVisible.ShouldBeFalse();
@@ -68,7 +78,7 @@ public sealed class AboutPageTests : WindowHarness
         Press(window, "PostponeUpdate");
         Dispatcher.UIThread.RunJobs();
         Text(window, "UpdatesTitle").ShouldBe("Обновления");
-        Text(window, "UpdatesText").ShouldBe("Доступна версия 0.2.0", "«Позже» сворачивает, но не прячет");
+        Text(window, "UpdatesText").ShouldBe("Доступна версия 99.0.0", "«Позже» сворачивает, но не прячет");
         Press(window, "ShowUpdate");
         Dispatcher.UIThread.RunJobs();
         page.IsUpdateAvailable.ShouldBeTrue();
@@ -78,7 +88,7 @@ public sealed class AboutPageTests : WindowHarness
     public void Update_now_downloads_with_progress_and_restarts_the_window_after_the_installer()
     {
         var gate = new TaskCompletionSource();
-        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0", ["Быстрее переподключение после сна"],
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0", ["Быстрее переподключение после сна"],
             new Uri("https://private-gateway.duckdns.org/downloads"))
         { Installable = true });
         Service<SettingsService>().Update(s => s with { KillSwitch = true });
@@ -89,7 +99,7 @@ public sealed class AboutPageTests : WindowHarness
         Press(window, "UpdateNow");
         WaitFor(() => page.UpdateFraction > 0.6);
 
-        Text(window, "UpdatesTitle").ShouldBe("Загружаем 0.2.0");
+        Text(window, "UpdatesTitle").ShouldBe("Загружаем 99.0.0");
         Text(window, "UpdateBadge").ShouldBe("Загрузка");
         Text(window, "UpdateProgress").ShouldBe("18,4 из 28,7 МБ", "защита выключена — загрузка не обещает работающий VPN");
         Find<Button>(window, "UpdateNow").IsEnabled.ShouldBeFalse("пока качается, второй раз не начать");
@@ -113,7 +123,7 @@ public sealed class AboutPageTests : WindowHarness
     public void Download_progress_tracks_the_actual_vpn_state_instead_of_the_settings()
     {
         var gate = new TaskCompletionSource();
-        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0") { Installable = true });
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true });
         service.Download = [new UpdateProgress(19_293_798, 30_093_312), new UpdateProgress(30_093_312, 30_093_312, Ready: true)];
         service.DownloadGate = gate.Task;
         Press(window, "UpdateNow");
@@ -171,19 +181,19 @@ public sealed class AboutPageTests : WindowHarness
     [AvaloniaFact]
     public void Update_card_promises_a_way_back_only_when_the_service_has_one()
     {
-        var (window, page, _) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0") { Installable = true, ReturnTo = "0.1.0" });
+        var (window, page, _) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true, ReturnTo = "0.1.0" });
 
         Text(window, "UpdateSigned").ShouldBe("Подпись проверена · можно откатить на 0.1.0");
         page.CanRollBack.ShouldBeFalse();
 
-        var (other, _, _) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0") { Installable = true });
+        var (other, _, _) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true });
         Text(other, "UpdateSigned").ShouldBe("Подпись проверена");
     }
 
     [AvaloniaFact]
     public void Failed_download_and_install_say_so_and_retry()
     {
-        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0") { Installable = true });
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true });
         Service<SettingsService>().Update(s => s with { KillSwitch = false });
         service.Download = [new UpdateProgress(0, 100, Error: "SHA-256 не сходится")];
 
@@ -237,14 +247,14 @@ public sealed class AboutPageTests : WindowHarness
     [AvaloniaFact]
     public void Signed_in_window_gives_the_service_the_site_feed_and_a_fresh_one_for_the_download()
     {
-        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0") { Installable = true }, account: true);
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true }, account: true);
         service.Download = [new UpdateProgress(100, 100, Ready: true)];
 
         AccountApi.Updates.ShouldBe([(FakeAccountApi.SavedToken, DevicePlatform.Current, UpdateChannel.Stable)], "ленту окно берет своим входом");
         service.UpdateFeeds.ShouldHaveSingleItem().ShouldBe(AccountApi.Feed, "и передает службе как есть");
-        Text(window, "UpdatesTitle").ShouldBe("Доступно обновление 0.2.0");
+        Text(window, "UpdatesTitle").ShouldBe("Доступно обновление 99.0.0");
 
-        AccountApi.Feed = "{\"releases\":[{\"version\":\"0.2.0\"}]}"u8.ToArray();
+        AccountApi.Feed = "{\"releases\":[{\"version\":\"99.0.0\"}]}"u8.ToArray();
         Press(window, "UpdateNow");
         WaitFor(() => page.IsUpdateReady);
 
@@ -274,7 +284,7 @@ public sealed class AboutPageTests : WindowHarness
         ScriptedService? service = null;
         var (_, shell) = Open(gateway: sp => service = new ScriptedService(Time, () => sp.GetRequiredService<SettingsService>().Current, ServiceKind.Installed)
         {
-            Update = new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0") { Installable = true },
+            Update = new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true },
         }, account: true);
         var updates = Service<UpdateWatcher>();
         updates.Start();
@@ -290,7 +300,7 @@ public sealed class AboutPageTests : WindowHarness
         WaitFor(() => service.UpdateChecks.Count == 1);
         service.UpdateFeeds.ShouldHaveSingleItem().ShouldBe(AccountApi.Feed, "вошли — проверка сразу, с лентой этого входа");
         AccountApi.Updates.ShouldHaveSingleItem().Token.ShouldBe(FakeAccountApi.IssuedToken);
-        updates.Offer!.Version.ShouldBe("0.2.0");
+        updates.Offer!.Version.ShouldBe("99.0.0");
     }
 
     [AvaloniaFact]

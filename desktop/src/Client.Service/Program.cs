@@ -190,7 +190,9 @@ await using var gateway = await ServiceStartupReady.CreateGatewayAsync(
 // Обновления: лента сайта — от окна (токен входа у окна), подпись манифеста — ключами, встроенными в службу; файлы — только
 // с адреса файлов сайта; номер раскатки и прежняя версия (для отката) — в папке состояния. Ставит обновление только
 // установленная служба (у нее есть --service-name) программы из установщика.
-var updateKind = UpdateInstaller.ForThisMachine(installedService: !user && Option("--service-name") is not null, ownerSid);
+var updateOwner = OperatingSystem.IsMacOS() ? owner?.ToString(System.Globalization.CultureInfo.InvariantCulture) : ownerSid;
+var updateKind = UpdateInstaller.ForThisMachine(installedService: !user && Option("--service-name") is not null
+    && (!OperatingSystem.IsMacOS() || Option("--service-name") == ServiceSetup.DefaultName), updateOwner);
 using var updateHttp = UpdateInstaller.CreateHttp();
 var updates = new UpdateChecker(UpdateChecker.EmbeddedKeys(), ServiceVersion.Current, UpdateChecker.LoadBucket(state), time, journal,
     VersionHistory.Record(state, ServiceVersion.Current), updateKind?.Asset, policies: new UpdatePolicyHistory(state));

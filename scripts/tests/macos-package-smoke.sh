@@ -103,6 +103,70 @@ for _ in $(seq 1 50); do [ -S /var/run/private-gateway/ipc.sock ] && break; slee
 [ -S /var/run/private-gateway/ipc.sock ] || fail "служба не слушает /var/run/private-gateway/ipc.sock"
 [ "$(sudo stat -f %Lp "$state")" = 700 ] || fail "папка состояния не только для root"
 
+# Тот же помощник, что у обновления из окна: отдельное задание переживает замену службы.
+# Проверяем реальный DMG и установленную службу, затем отказ версии без изменения рабочего пакета.
+update_work=$(mktemp -d)
+update_label="$label.update-smoke-$$"
+sudo chown root:wheel "$update_work"
+sudo chmod 700 "$update_work"
+sudo cp desktop/src/Client.Service/Updates/mac-update.sh "$update_work/install.sh"
+run_update() {
+  local expected=$1
+  local image=${2:-"$PWD/$dmg"}
+  sudo launchctl submit -l "$update_label" -o "$update_work/install.log" -e "$update_work/install.log" -- \
+    /bin/sh "$update_work/install.sh" "$image" "$app" "$(id -u)" "$expected" "$update_work/pid" "$update_label"
+  for _ in $(seq 1 180); do
+    if sudo grep -q 'macOS update: result=' "$update_work/install.log" 2>/dev/null; then
+      ! sudo launchctl print "system/$update_label" > /dev/null 2>&1 && return 0
+    fi
+    sleep 0.5
+  done
+  sudo cat "$update_work/install.log" || true
+  fail "помощник обновления macOS не завершился"
+}
+sudo touch "$app/Contents/Resources/updater-smoke.marker"
+run_update "$version"
+sudo grep -q 'result=0 committed=1' "$update_work/install.log" || { sudo cat "$update_work/install.log"; fail "обновление пакета и службы"; }
+[ ! -e "$app/Contents/Resources/updater-smoke.marker" ] || fail "пакет окна не заменен"
+[ "$("$service/PrivateGatewayService" --version)" = "Private Gateway Service $version (IPC v1)" ] || fail "служба не обновлена вместе с окном"
+codesign --verify --deep --strict "$app" || fail "обновленный пакет поврежден"
+sudo rm "$update_work/install.log"
+sudo rmdir "$update_work/mount"
+run_update '0.0.0'
+sudo grep -q 'committed=0' "$update_work/install.log" || fail "чужая версия не отклонена"
+codesign --verify --deep --strict "$app" || fail "отказ обновления изменил пакет"
+[ -S /var/run/private-gateway/ipc.sock ] || fail "отказ обновления остановил службу"
+
+# Корректно запечатанный образ с отказом установки службы: пакет окна должен вернуться назад.
+failed_work=$(mktemp -d)
+ditto "$app" "$failed_work/image/Private Gateway.app"
+old_host_hash=$(shasum -a 256 "$app/Contents/MacOS/PrivateGatewayService" | cut -d ' ' -f 1)
+cat > "$failed_work/image/Private Gateway.app/Contents/MacOS/PrivateGatewayService" <<EOF
+#!/bin/sh
+if [ "\$1" = '--version' ]; then echo 'Private Gateway Service $version (IPC v1)'; exit 0; fi
+exit 1
+EOF
+chmod 755 "$failed_work/image/Private Gateway.app/Contents/MacOS/PrivateGatewayService"
+codesign --force --sign - "$failed_work/image/Private Gateway.app/Contents/MacOS/PrivateGatewayService"
+codesign --force --sign - "$failed_work/image/Private Gateway.app"
+hdiutil create -quiet -srcfolder "$failed_work/image" -format UDZO "$failed_work/failed.dmg"
+sudo rm "$update_work/install.log"
+sudo rmdir "$update_work/mount"
+run_update "$version" "$failed_work/failed.dmg"
+sudo grep -q 'committed=0' "$update_work/install.log" || fail "отказ установки службы не замечен"
+[ "$(shasum -a 256 "$app/Contents/MacOS/PrivateGatewayService" | cut -d ' ' -f 1)" = "$old_host_hash" ] || fail "прежний пакет не возвращен после отказа службы"
+codesign --verify --deep --strict "$app" || fail "после возврата пакет поврежден"
+[ -S /var/run/private-gateway/ipc.sock ] || fail "отказ установки заменил работающую службу"
+rm -rf "$failed_work"
+sudo rm -rf "$update_work"
+
+test_package="artifacts/release/PrivateGateway-$version-$rid.pkg"
+if [ -f "$test_package" ]; then
+  sudo installer -pkg "$test_package" -target / || fail "тестовый установщик PKG"
+  [ "$("$service/PrivateGatewayService" --version)" = "Private Gateway Service $version (IPC v1)" ] || fail "PKG не обновил службу"
+  codesign --verify --deep --strict "$app" || fail "PKG изменил подпись пакета"
+fi
+
 sudo "$app/Contents/MacOS/PrivateGatewayService" --uninstall
 [ ! -e "$plist" ] || fail "после удаления остался $plist"
 ! sudo launchctl print "system/$label" > /dev/null 2>&1 || fail "после удаления служба загружена в launchd"

@@ -31,7 +31,7 @@ public sealed class AppRelauncher(string? executable) : IAppRelauncher
 
     /// <summary>Команда для Linux и macOS: sh ждет, пока есть процесс, потом открывает окно; номер и путь — параметрами.</summary>
     public static IReadOnlyList<string> UnixArguments(int pid, string exe) =>
-        ["-c", "while [ -d \"/proc/$1\" ] || kill -0 \"$1\" 2> /dev/null; do sleep 1; done; exec \"$2\"", "sh", pid.ToString(CultureInfo.InvariantCulture), exe];
+        ["-c", "while [ -d \"/proc/$1\" ] || ps -p \"$1\" -o pid= > /dev/null 2>&1; do sleep 1; done; exec \"$2\"", "sh", pid.ToString(CultureInfo.InvariantCulture), exe];
 
     public void RelaunchAfter(int installerPid)
     {

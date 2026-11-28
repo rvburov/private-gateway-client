@@ -14,11 +14,11 @@ public sealed partial class Gateway
     public const uint DiagnosticMark = 0x5049;
 
     /// <summary>
-    /// Свежая проверка под блоком без VPN: только служба через одноразовый парольный мост к точным адресам профилей.
+    /// Свежая проверка под блоком, в том числе с VPN: только служба через одноразовый парольный мост к точным адресам профилей.
     /// Правила пользовательского трафика, системный DNS и маршруты не меняются. Новый Connect/Disconnect отменяет
     /// измерение до взятия им _switch; исключение возвращается к прежней политике до освобождения замка.
     /// </summary>
-    private async Task<IReadOnlyList<LatencyResult>?> MeasureBlockedLatencyAsync(List<ServerDefinition> servers,
+    private async Task<IReadOnlyList<LatencyResult>?> MeasureProtectedLatencyAsync(List<ServerDefinition> servers, List<int> ordinals,
         ConnectionSettings connection, Func<bool> current, Action<int, LatencyResult> progress, CancellationToken cancellationToken)
     {
         var generation = Volatile.Read(ref _connectGeneration);
@@ -29,8 +29,9 @@ public sealed partial class Gateway
             {
                 return null;
             }
+            var adapter = VpnTunnel.OutsideInterface(_options.Routes);
             if (_options.KillSwitch is not { } firewall || _held is not { } held
-                || Volatile.Read(ref _tunnel) is not null && Status is not { LocalSiteFilter: true, State: ConnectionState.Connected }
+                || Volatile.Read(ref _tunnel) is not null && adapter is null && _options.TunnelNetns is null
                 || !_blocking || Environment.ProcessPath is not { Length: > 0 } program)
             {
                 return servers.Select((_, index) => Publish(index, Unavailable())).ToArray();
@@ -45,16 +46,15 @@ public sealed partial class Gateway
             var results = new LatencyResult?[servers.Count];
             var cache = new Dictionary<string, IReadOnlyList<IPAddress>?>(StringComparer.OrdinalIgnoreCase);
             var timeout = TimeSpan.FromSeconds(Math.Clamp(connection.ConnectTimeoutSeconds, 5, 30));
-            var adapter = VpnTunnel.OutsideInterface(_options.Routes);
             var localFilterCore = Status.LocalSiteFilter ? Volatile.Read(ref _core) : null;
             var watching = WatchIntentAsync();
             try
             {
                 // Небольшие группы ограничивают число точных исключений и число сокетов даже у большой подписки.
-                for (var offset = 0; offset < servers.Count; offset += 4)
+                for (var offset = 0; offset < servers.Count; offset += LatencyProbe.MaxParallel)
                 {
                     stop.Token.ThrowIfCancellationRequested();
-                    var indexes = Enumerable.Range(offset, Math.Min(4, servers.Count - offset)).ToArray();
+                    var indexes = Enumerable.Range(offset, Math.Min(LatencyProbe.MaxParallel, servers.Count - offset)).ToArray();
                     var eligible = new List<int>();
                     var allowed = new Dictionary<TransportEndpoint, IReadOnlyList<IPAddress>>();
                     foreach (var index in indexes)
@@ -116,6 +116,18 @@ public sealed partial class Gateway
                     await using var bridge = new DiagnosticProxy(allowed, adapter, DiagnosticMark, timeout, _options.DiagnosticConnect);
                     await LatencyProbe.MeasureProgressAsync(xray, _options.SingBoxPath, eligible.Select(index => servers[index]).ToArray(), connection,
                         _options.LatencyTarget, LatencyTimeout, _time,
+                        reportFailure: (position, failed) =>
+                        {
+                            if (!current() || !IsLatestConnect(generation) || stop.IsCancellationRequested)
+                            {
+                                return;
+                            }
+                            var index = eligible[position];
+                            var server = servers[index];
+                            _journal.Add(JournalLevel.Warning, "service",
+                                $"Замер профиля #{ordinals[index]} ({server.Protocol}/{server.Transport.Kind}/{server.Security.Kind}; прямой мост службы): "
+                                + string.Join("; ", failed.Select((attempt, number) => $"попытка {number + 1}: {attempt.Description}")));
+                        },
                         reportResult: (position, result) => results[eligible[position]] = Publish(eligible[position], result),
                         upstream: bridge.Upstream, retryTimeout: timeout, cancellationToken: stop.Token).ConfigureAwait(false);
                     if (!Try(() => { firewall.Enable(held.Policy); return true; }, "Прежний блок после диагностической группы не вернулся"))

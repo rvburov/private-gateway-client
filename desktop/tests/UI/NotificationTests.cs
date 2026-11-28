@@ -147,7 +147,7 @@ public sealed class NotificationTests : WindowHarness
     {
         var service = default(ScriptedService);
         var (window, shell) = Open(gateway: sp => service = new ScriptedService(Time, () => sp.GetRequiredService<SettingsService>().Current, ServiceKind.Installed));
-        service!.Update = new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "0.2.0") { Installable = true };
+        service!.Update = new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true };
         service.Download = [new UpdateProgress(100, 100, Ready: true)];
         Service<NoticeWindow>().Attach(window, window.Show);
         Service<SettingsService>().Update(s => s with { Notifications = NotificationLevel.All });
@@ -160,13 +160,13 @@ public sealed class NotificationTests : WindowHarness
         WaitFor(() => Notifier.Shown.Count > 0);
 
         var notice = Notifier.Shown.ShouldHaveSingleItem();
-        (notice.Title, notice.Body).ShouldBe(("Доступно обновление 0.2.0",
+        (notice.Title, notice.Body).ShouldBe(("Доступно обновление 99.0.0",
             "Нажмите «Обновить» — загрузка пойдет в фоне, VPN продолжит работать; установится при перезапуске клиента."));
         notice.Buttons.Select(b => b.Label).ShouldBe(["Обновить", "Позже"]);
 
         Notifier.Press(new NoticeReply(Notice.UpdateTag, NoticeAction.Later));
         Dispatcher.UIThread.RunJobs();
-        (updates.Postponed, window.IsVisible).ShouldBe(("0.2.0", false), "«Позже» сворачивает карточку этой версии, окно не открывает");
+        (updates.Postponed, window.IsVisible).ShouldBe(("99.0.0", false), "«Позже» сворачивает карточку этой версии, окно не открывает");
 
         Notifier.Press(new NoticeReply(Notice.UpdateTag, NoticeAction.Update));
         WaitFor(() => updates.Step == UpdateStep.Ready);

@@ -903,7 +903,13 @@ public sealed class ServiceGatewayClient : IGatewayClient, IDisposable
                     legacy = true;
                     break;
                 }
-                catch (RpcException) when (!cancellationToken.IsCancellationRequested)
+                catch (RpcException error) when (cancellationToken.IsCancellationRequested)
+                {
+                    // gRPC завершает отмененный поток RpcException, а каталог ожидает обычную отмену.
+                    // Смена сервера во время замера не должна уронить команду окна.
+                    throw new OperationCanceledException("Замер серверов отменен", error, cancellationToken);
+                }
+                catch (RpcException)
                 {
                     yield break;
                 }

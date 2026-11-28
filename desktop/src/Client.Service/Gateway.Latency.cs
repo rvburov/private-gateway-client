@@ -119,9 +119,11 @@ public sealed partial class Gateway
             }
             return reply;
         }
-        if (_blocking && (status.State != ConnectionState.Connected || status.LocalSiteFilter))
+        if (_blocking && (throughVpn || status.State != ConnectionState.Connected || status.LocalSiteFilter))
         {
-            var measuredBlocked = await MeasureBlockedLatencyAsync(servers, connection, () => IsCurrentLatency(session, status, active),
+            // Транспорт кандидата проверяется от этой машины, даже когда другой профиль уже включен.
+            // Цепочка через действующий сервер искажала задержку и не работала при запрете выхода к соседним профилям.
+            var measuredBlocked = await MeasureProtectedLatencyAsync(servers, ordinals, connection, () => IsCurrentLatency(session, status, active),
                 (index, result) => progress?.Invoke(result.ToContract(ids[index]), session, status, active), cancellationToken).ConfigureAwait(false);
             if (measuredBlocked is not null)
             {

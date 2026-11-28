@@ -69,6 +69,24 @@ public sealed class ServiceGatewayClientSyncTests
         calls.LatencyUnaryReads.ShouldBe(0);
     }
 
+    [Fact]
+    public async Task Switching_during_a_latency_stream_propagates_token_cancellation_instead_of_a_grpc_error()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var calls = new FakeCalls(ConnectionStatus.Initial(Started), accepted: false) { CancelLatency = stop.Cancel };
+        var definition = new ServerDefinition("Тест", "", ProxyProtocol.Vless, "203.0.113.10", 443,
+            TransportOptions.Tcp, SecurityOptions.None, ProtocolOptions.Empty,
+            new ServerCredentials(Uuid: "11111111-2222-3333-4444-555555555555"));
+        using var client = new ServiceGatewayClient(GrpcChannel.ForAddress("http://127.0.0.1"), ServiceKind.Installed,
+            _ => definition, () => AppSettings.Default, new FakeTimeProvider(Started), calls: calls);
+        await using var stream = client.MeasureLatencyProgressAsync(["srv"], stop.Token).GetAsyncEnumerator(stop.Token);
+
+        var error = await Should.ThrowAsync<OperationCanceledException>(async () => await stream.MoveNextAsync());
+
+        error.CancellationToken.ShouldBe(stop.Token);
+        calls.LatencyUnaryReads.ShouldBe(0, "отмена не запускает серию заново через старый RPC");
+    }
+
     [Theory]
     [InlineData("vless/encryption-mlkem", false)]
     [InlineData("vless/encryption-mlkem", true)]
@@ -318,6 +336,7 @@ public sealed class ServiceGatewayClientSyncTests
         private readonly ConnectionStatus _connected = actual;
         public int StatusReads { get; private set; }
         public bool LegacyLatencyOnly { get; init; }
+        public Action? CancelLatency { get; init; }
         public bool SupportsExtendedTransport { get; init; }
         public int LatencyStreamReads { get; private set; }
         public int LatencyUnaryReads { get; private set; }
@@ -407,7 +426,7 @@ public sealed class ServiceGatewayClientSyncTests
             if (method.Name == "MeasureLatencyProgress")
             {
                 LatencyStreamReads++;
-                return new AsyncServerStreamingCall<TResponse>(new LatencyReader<TResponse>(LegacyLatencyOnly,
+                return new AsyncServerStreamingCall<TResponse>(new LatencyReader<TResponse>(LegacyLatencyOnly, CancelLatency,
                     ((V1.MeasureLatencyRequest)(object)request).Targets.Select(target => new LatencyResult(77, null).ToContract(target.Id)).ToArray()),
                     Task.FromResult(new Metadata()), () => Status.DefaultSuccess, () => new Metadata(), () => { });
             }
@@ -425,13 +444,18 @@ public sealed class ServiceGatewayClientSyncTests
             string? host, CallOptions options) => throw new NotSupportedException();
     }
 
-    private sealed class LatencyReader<T>(bool legacy, IReadOnlyList<V1.LatencyResult> results) : IAsyncStreamReader<T>
+    private sealed class LatencyReader<T>(bool legacy, Action? cancel, IReadOnlyList<V1.LatencyResult> results) : IAsyncStreamReader<T>
     {
         private int _index;
         public T Current { get; private set; } = default!;
         public Task<bool> MoveNext(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (cancel is not null)
+            {
+                cancel();
+                throw new RpcException(new Status(StatusCode.Cancelled, "поток отменен при переключении"));
+            }
             if (legacy)
             {
                 throw new RpcException(new Status(StatusCode.Unimplemented, "старая служба"));

@@ -1,5 +1,6 @@
 using PrivateGateway.Client.Application.Connection;
 using PrivateGateway.Client.Application.Settings;
+using PrivateGateway.Client.Core;
 using PrivateGateway.Client.Core.Settings;
 using PrivateGateway.Client.Core.Updates;
 
@@ -83,11 +84,13 @@ public sealed class UpdateWatcher : IDisposable
     private ITimer? _timer;
     private UpdateChannel _channel;
     private int _accountEpoch;
+    private readonly string? _currentVersion;
 
     // Версия, о которой окно уже знает (видели в «О программе» или сказали уведомлением): о ней второй раз не говорят.
     private string? _known;
 
-    public UpdateWatcher(IGatewayClient gateway, SettingsService settings, TimeProvider time, IAppRelauncher relauncher, IUpdateFeedSource feeds)
+    public UpdateWatcher(IGatewayClient gateway, SettingsService settings, TimeProvider time, IAppRelauncher relauncher, IUpdateFeedSource feeds,
+        string? currentVersion = null)
     {
         _gateway = gateway;
         _settings = settings;
@@ -95,6 +98,7 @@ public sealed class UpdateWatcher : IDisposable
         _relauncher = relauncher;
         _feeds = feeds;
         _channel = settings.Current.UpdateChannel;
+        _currentVersion = currentVersion;
     }
 
     /// <summary>Последний ответ службы; null — еще не спрашивали или служба не ответила (<see cref="Attempted"/>).</summary>
@@ -190,6 +194,13 @@ public sealed class UpdateWatcher : IDisposable
             var offer = missing is { } state
                 ? new UpdateOffer(state, _time.GetUtcNow())
                 : await _gateway.CheckForUpdateAsync(channel, force, feed, cancellationToken).ConfigureAwait(true);
+            if (offer is { State: UpdateState.Available, Version: { } version }
+                && _currentVersion is not null && SemVer.Compare(version, _currentVersion) <= 0)
+            {
+                // Старая служба сравнивает выпуск со своей версией. Окно уже может быть обновлено.
+                // Переустановка службы остается отдельной командой, то же окно заново не предлагаем.
+                offer = new UpdateOffer(UpdateState.UpToDate, offer.Checked);
+            }
             if (accountEpoch != _accountEpoch)
             {
                 return;

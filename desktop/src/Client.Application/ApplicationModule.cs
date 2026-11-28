@@ -15,7 +15,7 @@ namespace PrivateGateway.Client.Application;
 /// </summary>
 public static class ApplicationModule
 {
-    public static IServiceCollection AddClientApplication(this IServiceCollection services)
+    public static IServiceCollection AddClientApplication(this IServiceCollection services, string? currentVersion = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddSingleton<ConnectionTarget>();
@@ -28,7 +28,8 @@ public static class ApplicationModule
         services.AddSingleton<NetworkEventLog>();
         services.AddSingleton<LaunchConnect>();
         services.AddSingleton<NotificationCenter>();
-        services.AddSingleton<UpdateWatcher>();
+        services.AddSingleton(sp => new UpdateWatcher(sp.GetRequiredService<IGatewayClient>(), sp.GetRequiredService<SettingsService>(),
+            sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IAppRelauncher>(), sp.GetRequiredService<IUpdateFeedSource>(), currentVersion));
         services.AddSingleton<AccountService>();
         services.AddSingleton<AccountNetworkReset>();
         services.AddSingleton<IUpdateFeedSource>(sp => sp.GetRequiredService<AccountService>());

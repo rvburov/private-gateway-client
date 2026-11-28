@@ -7,7 +7,7 @@ namespace PrivateGateway.Client.Core.Updates;
 public sealed record UpdateOffer(UpdateState State, DateTimeOffset Checked, string? Version = null, IReadOnlyList<string>? Highlights = null, Uri? Notes = null)
 {
     /// <summary>
-    /// Служба поставит его сама: MSI, .deb, .rpm установленной программы, и сайт дал ссылку на этот файл; нет — скачать на
+    /// Служба поставит его сама: MSI, .deb, .rpm или DMG установленной программы, и сайт дал ссылку на этот файл; нет — скачать на
     /// сайте.
     /// </summary>
     public bool Installable { get; init; }

@@ -226,8 +226,8 @@ public sealed partial class AboutPageViewModel : ObservableObject
             ? "about.update.progress" : "about.update.progress.plain", Tenths(_updates.Received), Loc.Instance.Format("about.update.mb", Tenths(_updates.Total)));
 
     /// <summary>
-    /// Главная кнопка карточки: служба ставит сама (или откатывает) — «Обновить сейчас» и дальше по шагам; нет (macOS,
-    /// архив) — «Скачать на сайте».
+    /// Главная кнопка карточки: служба ставит сама (или откатывает) — «Обновить сейчас» и дальше по шагам;
+    /// переносимый архив без установленной службы — «Скачать на сайте».
     /// </summary>
     public string UpdateAction => !IsRollingBack && _updates.Offer?.Installable != true ? Loc.Instance["about.update.open"] : _updates.Step switch
     {
@@ -408,7 +408,7 @@ public sealed partial class AboutPageViewModel : ObservableObject
 
     /// <summary>
     /// Главная кнопка карточки: служба ставит сама — скачать, а скачанное — поставить и перезапустить окно; не ставит
-    /// (macOS, архив) — страница «Скачать клиент» сайта: там файл для этой ОС после входа.
+    /// (переносимый архив) — страница «Скачать клиент» сайта: там файл для этой ОС после входа.
     /// </summary>
     [RelayCommand]
     private async Task UpdateNowAsync()

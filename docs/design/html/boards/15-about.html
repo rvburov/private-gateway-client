@@ -112,7 +112,7 @@
   предложение войти; после нового входа лента проверяется заново.<br>
   Обновления — с сайта Private Gateway Web (0.3.0): ленту окно берет своим входом в аккаунт и передает службе, подпись
   манифеста и файл проверяет служба. Без входа — «Войдите в аккаунт, чтобы проверять обновления.» (экран «Без входа»). На
-  macOS служба обновление не ставит: «Скачать на сайте» открывает страницу «Скачать клиент». Установщики разделены на Apple Silicon серии M (ARM64) и Intel (x64), с проверкой бинарных требований macOS 13 и новее; приемка старых ОС выполняется отдельно. Android проверяет сам при показе
+  macOS с установленной службой: «Обновить сейчас» загружает проверенный DMG внутри программы; «Перезапустить клиент» заменяет окно и службу вместе. Уже установленная версия повторно не предлагается. Установщики разделены на Apple Silicon серии M (ARM64) и Intel (x64), с проверкой бинарных требований macOS 13 и новее; приемка старых ОС выполняется отдельно. Android проверяет сам при показе
   окна и в фоне (не чаще раза в 12 часов; новая версия без окна — уведомление, у «О программе» в «Настройках» — метка
   «Новое»): «Скачать и установить» — загрузка с полосой, сверка с подписанным манифестом и окно
   установки Android. После 100 % загрузки — «APK загружен. Подтвердите установку в окне Android.» и
@@ -188,7 +188,7 @@
             <div class="up-head"><span class="t-title pg-grow t-wrap">Доступно обновление 0.2.0</span><span class="up-badge">Новое</span></div>
             <div class="up-bullets"><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Быстрее переподключение после сна</span></span><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Новые правила маршрутизации по сайтам</span></span><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Исправления в проверке утечек DNS</span></span></div>
             <span class="up-signed t-success"><i data-icon="Mark.Ok" data-stroke="2.6" data-size="14"></i><span class="t-small t-success">Подпись проверена<span data-os="windows linux"> · можно откатить на 0.1.2</span></span></span>
-            <div class="up-actions"><button class="btn-primary" data-goto="loading" data-os="windows linux">Обновить сейчас</button><button class="btn-primary" data-os="macos" data-ui-text="about.update.open" data-toast="В браузере откроется https://example.org/downloads — «Скачать клиент»: файл .dmg для macOS">Скачать на сайте</button><button class="btn-secondary" data-goto="later">Позже</button></div>
+            <div class="up-actions"><button class="btn-primary" data-goto="loading" data-os="windows macos linux">Обновить сейчас</button><button class="btn-secondary" data-goto="later">Позже</button></div>
           </div>
           <div class="up-state idle" data-page="later" hidden>
             <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
@@ -343,7 +343,7 @@
             <div class="up-head"><span class="t-title pg-grow t-wrap">Доступно обновление 0.2.0</span><span class="up-badge">Новое</span></div>
             <div class="up-bullets"><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Быстрее переподключение после сна</span></span><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Новые правила маршрутизации по сайтам</span></span><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Исправления в проверке утечек DNS</span></span></div>
             <span class="up-signed t-success"><i data-icon="Mark.Ok" data-stroke="2.6" data-size="14"></i><span class="t-small t-success">Подпись проверена<span data-os="windows linux"> · можно откатить на 0.1.2</span></span></span>
-            <div class="up-actions"><button class="btn-primary" data-goto="loading" data-os="windows linux">Обновить сейчас</button><button class="btn-primary" data-os="macos" data-ui-text="about.update.open" data-toast="В браузере откроется https://example.org/downloads — «Скачать клиент»: файл .dmg для macOS">Скачать на сайте</button><button class="btn-secondary" data-goto="later">Позже</button></div>
+            <div class="up-actions"><button class="btn-primary" data-goto="loading" data-os="windows macos linux">Обновить сейчас</button><button class="btn-secondary" data-goto="later">Позже</button></div>
           </div>
           <div class="up-state idle" data-page="later" hidden>
             <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
