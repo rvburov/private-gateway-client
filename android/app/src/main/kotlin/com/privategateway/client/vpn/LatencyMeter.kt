@@ -2,8 +2,6 @@ package com.privategateway.client.vpn
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.util.Log
 import java.io.FileDescriptor
 import com.privategateway.client.core.text.SecretMasker
@@ -47,35 +45,24 @@ fun interface NetworkDns {
 class SystemNetworkDns @Inject constructor(@param:ApplicationContext private val context: Context) : NetworkDns {
     override fun current(): List<String> {
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
-        val properties = connectivity.getLinkProperties(underlying(connectivity)) ?: return emptyList()
+        val properties = connectivity.getLinkProperties(ServerTcp.underlying(context)) ?: return emptyList()
         return properties.dnsServers.mapNotNull { it.hostAddress }
     }
 
     override fun identity(): String {
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return "none"
-        val network = underlying(connectivity) ?: return "none"
+        val network = ServerTcp.underlying(context) ?: return "none"
         val properties = connectivity.getLinkProperties(network)
         return "$network:${properties?.interfaceName}:${properties?.dnsServers}:${properties?.linkAddresses}"
     }
 
     /** После protect сокет привязывается к той же физической сети, чей DNS и идентичность указаны в замере. */
     fun bind(socket: FileDescriptor): Boolean = runCatching {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = underlying(connectivity) ?: return false
+        val network = ServerTcp.underlying(context) ?: return false
         network.bindSocket(socket)
         true
     }.getOrDefault(false)
 
-    /** DNS туннеля нельзя отправлять в защищенном от туннеля сокете: выбирается именно физическая сеть. */
-    @Suppress("DEPRECATION")
-    private fun underlying(connectivity: ConnectivityManager): Network? {
-        val active = connectivity.activeNetwork
-        if (active != null && connectivity.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false) return active
-        return connectivity.allNetworks.firstOrNull {
-            val capabilities = connectivity.getNetworkCapabilities(it)
-            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        }
-    }
 }
 
 /**

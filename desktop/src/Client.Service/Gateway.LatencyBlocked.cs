@@ -19,7 +19,7 @@ public sealed partial class Gateway
     /// измерение до взятия им _switch; исключение возвращается к прежней политике до освобождения замка.
     /// </summary>
     private async Task<IReadOnlyList<LatencyResult>?> MeasureProtectedLatencyAsync(List<ServerDefinition> servers, List<int> ordinals,
-        ConnectionSettings connection, Func<bool> current, Action<int, LatencyResult> progress, CancellationToken cancellationToken)
+        ConnectionSettings connection, long check, Func<bool> current, Action<int, LatencyResult> progress, CancellationToken cancellationToken)
     {
         var generation = Volatile.Read(ref _connectGeneration);
         await _switch.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -50,91 +50,155 @@ public sealed partial class Gateway
             var watching = WatchIntentAsync();
             try
             {
-                // Небольшие группы ограничивают число точных исключений и число сокетов даже у большой подписки.
-                for (var offset = 0; offset < servers.Count; offset += LatencyProbe.MaxParallel)
+                // Имена закрепляем до старта сокетов: временное DNS-разрешение не отзывает права выполняемой пробы.
+                var plans = new List<(int Index, Dictionary<TransportEndpoint, IReadOnlyList<IPAddress>> Allowed)>();
+                for (var index = 0; index < servers.Count; index++)
                 {
                     stop.Token.ThrowIfCancellationRequested();
-                    var indexes = Enumerable.Range(offset, Math.Min(LatencyProbe.MaxParallel, servers.Count - offset)).ToArray();
-                    var eligible = new List<int>();
+                    var server = servers[index];
+                    if (TransportParameterRules.RequiresUdpProbe(server))
+                    {
+                        results[index] = Publish(index, new LatencyResult(null, LatencyFailure.CoreFailed, "ProtectedProbeUnavailable"));
+                        continue;
+                    }
                     var allowed = new Dictionary<TransportEndpoint, IReadOnlyList<IPAddress>>();
-                    foreach (var index in indexes)
+                    var endpoints = new[] { new TransportEndpoint(server.Host, server.Port) }
+                        .Concat(TransportParameterRules.DownloadEndpoints(server)).Distinct().ToArray();
+                    foreach (var endpoint in endpoints)
                     {
-                        var server = servers[index];
-                        if (TransportParameterRules.RequiresUdpProbe(server))
+                        if (!cache.TryGetValue(endpoint.Host, out var addresses))
                         {
-                            results[index] = Publish(index, new LatencyResult(null, LatencyFailure.CoreFailed, "ProtectedProbeUnavailable"));
-                            continue;
+                            addresses = await ResolveEndpointAsync(endpoint.Host).ConfigureAwait(false);
+                            cache[endpoint.Host] = addresses;
                         }
-                        var supported = true;
-                        var endpoints = new[] { new TransportEndpoint(server.Host, server.Port) }
-                            .Concat(TransportParameterRules.DownloadEndpoints(server)).Distinct().ToArray();
-                        foreach (var endpoint in endpoints)
+                        if (addresses is null || addresses.Count == 0)
                         {
-                            if (!cache.TryGetValue(endpoint.Host, out var addresses))
-                            {
-                                addresses = await ResolveEndpointAsync(endpoint.Host).ConfigureAwait(false);
-                                cache[endpoint.Host] = addresses;
-                            }
-                            if (addresses is null || addresses.Count == 0)
-                            {
-                                results[index] = Publish(index, addresses is null ? Unavailable()
-                                    : new LatencyResult(null, LatencyFailure.NoResponse, "NameResolution"));
-                                supported = false;
-                                break;
-                            }
-                            allowed[endpoint] = addresses;
+                            results[index] = Publish(index, addresses is null ? Unavailable()
+                                : new LatencyResult(null, LatencyFailure.NoResponse, "NameResolution"));
+                            break;
                         }
-                        if (supported)
-                        {
-                            eligible.Add(index);
-                        }
+                        allowed[endpoint] = addresses;
                     }
-                    if (eligible.Count == 0)
+                    if (results[index] is null)
                     {
-                        continue;
-                    }
-                    var endpointsForRules = allowed.SelectMany(pair => pair.Value.Select(address => new KillSwitchEndpoint(ProbeAddress(address), pair.Key.Port)))
-                        .Distinct().ToArray();
-                    if (endpointsForRules.Length > DiagnosticProxy.MaxEndpoints || !current() || !IsLatestConnect(generation))
-                    {
-                        foreach (var index in eligible)
+                        if (allowed.Values.Sum(addresses => addresses.Count) > DiagnosticProxy.MaxEndpoints)
                         {
                             results[index] = Publish(index, Unavailable());
                         }
-                        continue;
-                    }
-                    var permission = new ServiceLookup(program, DiagnosticMark, endpointsForRules);
-                    if (!Try(() => { firewall.Enable(held.Policy with { Lookup = permission }); return true; }, "Исключение для диагностических сокетов не встало"))
-                    {
-                        foreach (var index in eligible)
+                        else
                         {
-                            results[index] = Publish(index, Unavailable());
+                            plans.Add((index, allowed));
                         }
-                        continue;
-                    }
-
-                    await using var bridge = new DiagnosticProxy(allowed, adapter, DiagnosticMark, timeout, _options.DiagnosticConnect);
-                    await LatencyProbe.MeasureProgressAsync(xray, _options.SingBoxPath, eligible.Select(index => servers[index]).ToArray(), connection,
-                        _options.LatencyTarget, LatencyTimeout, _time,
-                        reportFailure: (position, failed) =>
-                        {
-                            if (!current() || !IsLatestConnect(generation) || stop.IsCancellationRequested)
-                            {
-                                return;
-                            }
-                            var index = eligible[position];
-                            var server = servers[index];
-                            _journal.Add(JournalLevel.Warning, "service",
-                                $"Замер профиля #{ordinals[index]} ({server.Protocol}/{server.Transport.Kind}/{server.Security.Kind}; прямой мост службы): "
-                                + string.Join("; ", failed.Select((attempt, number) => $"попытка {number + 1}: {attempt.Description}")));
-                        },
-                        reportResult: (position, result) => results[eligible[position]] = Publish(eligible[position], result),
-                        upstream: bridge.Upstream, retryTimeout: timeout, cancellationToken: stop.Token).ConfigureAwait(false);
-                    if (!Try(() => { firewall.Enable(held.Policy); return true; }, "Прежний блок после диагностической группы не вернулся"))
-                    {
-                        return null;
                     }
                 }
+
+                using var permissions = new SemaphoreSlim(1);
+                var active = new Dictionary<int, Dictionary<TransportEndpoint, IReadOnlyList<IPAddress>>>();
+                HashSet<KillSwitchEndpoint>? applied = null;
+                var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                await Parallel.ForEachAsync(Enumerable.Range(0, plans.Count),
+                    new ParallelOptions { MaxDegreeOfParallelism = LatencyProbe.MaxParallel, CancellationToken = stop.Token },
+                    async (position, token) =>
+                    {
+                        await using var permission = await AcquireAsync(position, token).ConfigureAwait(false);
+                        var index = plans[position].Index;
+                        if (permission is null)
+                        {
+                            results[index] = Publish(index, Unavailable());
+                            return;
+                        }
+                        // Ядро и мост принадлежат одной пробе. Их закрытие освобождает и XHTTP-пул,
+                        // который иначе сохраняет физические соединения завершенных профилей.
+                        await using var bridge = new DiagnosticProxy(plans[position].Allowed, adapter, DiagnosticMark, timeout, _options.DiagnosticConnect);
+                        await LatencyProbe.MeasureProgressAsync(xray, _options.SingBoxPath, [servers[index]], connection,
+                            _options.LatencyTarget, LatencyTimeout, _time,
+                            reportFailure: (_, failed) =>
+                            {
+                                if (!current() || !IsLatestConnect(generation) || stop.IsCancellationRequested)
+                                {
+                                    return;
+                                }
+                                var server = servers[index];
+                                var tcp = bridge.TransportConnected(new TransportEndpoint(server.Host, server.Port)) switch
+                                { true => "TCP отвечает", false => "TCP не ответил", _ => "TCP не измерен" };
+                                _journal.Add(JournalLevel.Warning, "service",
+                                    $"Замер профиля #{ordinals[index]} ({server.Protocol}/{server.Transport.Kind}/{server.Security.Kind}; прямой мост службы; {tcp}; проверка {check}): "
+                                    + string.Join("; ", failed.Select((attempt, number) => $"попытка {number + 1}: {attempt.Description}")));
+                            },
+                            reportResult: (_, result) => results[index] = Publish(index, result),
+                            upstream: bridge.Upstream, retryTimeout: timeout, cancellationToken: token).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+
+                async Task<IAsyncDisposable?> AcquireAsync(int position, CancellationToken token)
+                {
+                    while (true)
+                    {
+                        Task available;
+                        await permissions.WaitAsync(token).ConfigureAwait(false);
+                        try
+                        {
+                            var next = Allowed(active.Values.Append(plans[position].Allowed));
+                            if (next.Values.Sum(addresses => addresses.Count) <= DiagnosticProxy.MaxEndpoints)
+                            {
+                                if (!SetPermission(next))
+                                {
+                                    await stop.CancelAsync().ConfigureAwait(false);
+                                    return null;
+                                }
+                                active.Add(position, plans[position].Allowed);
+                                return new LatencyPermission(() => ReleaseAsync(position));
+                            }
+                            available = changed.Task;
+                        }
+                        finally
+                        {
+                            permissions.Release();
+                        }
+                        await available.WaitAsync(token).ConfigureAwait(false);
+                    }
+                }
+
+                async Task ReleaseAsync(int position)
+                {
+                    await permissions.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                    try
+                    {
+                        active.Remove(position);
+                        var next = Allowed(active.Values);
+                        if (!SetPermission(next))
+                        {
+                            await stop.CancelAsync().ConfigureAwait(false);
+                        }
+                        var previous = changed;
+                        changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        previous.TrySetResult();
+                    }
+                    finally
+                    {
+                        permissions.Release();
+                    }
+                }
+
+                bool SetPermission(Dictionary<TransportEndpoint, IReadOnlyList<IPAddress>> allowed)
+                {
+                    var endpoints = allowed.SelectMany(pair => pair.Value.Select(address => new KillSwitchEndpoint(address, pair.Key.Port))).Distinct().ToArray();
+                    if (applied?.SetEquals(endpoints) == true)
+                    {
+                        return true;
+                    }
+                    var lookup = endpoints.Length == 0 ? null : new ServiceLookup(program, DiagnosticMark, endpoints);
+                    if (!Try(() => { firewall.Enable(held.Policy with { Lookup = lookup }); return true; }, "Права диагностических сокетов не обновились"))
+                    {
+                        return false;
+                    }
+                    applied = endpoints.ToHashSet();
+                    return true;
+                }
+
+                static Dictionary<TransportEndpoint, IReadOnlyList<IPAddress>> Allowed(IEnumerable<Dictionary<TransportEndpoint, IReadOnlyList<IPAddress>>> sources) =>
+                    sources.SelectMany(source => source).GroupBy(pair => pair.Key)
+                        .ToDictionary(group => group.Key, group => (IReadOnlyList<IPAddress>)group.SelectMany(pair => pair.Value).Distinct().ToArray());
+
                 return current() && IsLatestConnect(generation) ? results.Select(result => result ?? Unavailable()).ToArray() : null;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -212,6 +276,18 @@ public sealed partial class Gateway
         }
 
         static LatencyResult Unavailable() => new(null, LatencyFailure.CoreFailed, "ProtectionBlocked");
+    }
+
+    private sealed class LatencyPermission(Func<Task> release) : IAsyncDisposable
+    {
+        private int _disposed;
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                await release().ConfigureAwait(false);
+            }
+        }
     }
 
     private static IPAddress ProbeAddress(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;

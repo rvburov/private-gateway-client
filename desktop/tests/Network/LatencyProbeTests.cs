@@ -56,7 +56,7 @@ public sealed partial class LatencyProbeTests
         results.Select(r => r.Failure).ShouldBe([LatencyFailure.NoResponse, null, LatencyFailure.Unsupported, null]);
         results[1].Milliseconds.ShouldNotBeNull().ShouldBeInRange(1, (int)Timeout.TotalMilliseconds);
         results[3].Milliseconds.ShouldNotBeNull();
-        site.Requests.ShouldBe(3, "до сайта дошли только прогрев и запросы через живой сервер");
+        site.Requests.ShouldBe(6, "до сайта дошли только прогрев и запросы через живой сервер");
     }
 
     private static string Pool() => $"потоков {ThreadPool.ThreadCount}, в очереди {ThreadPool.PendingWorkItemCount}";

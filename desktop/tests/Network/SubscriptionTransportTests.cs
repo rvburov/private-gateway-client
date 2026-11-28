@@ -82,8 +82,10 @@ public sealed class SubscriptionTransportTests
         var pending = LatencyProbe.RequestAsync(proxy.Port, new Uri("http://example.invalid/check"), TimeSpan.FromSeconds(5), TimeProvider.System, Ct, new NetworkCredential("user", "password"));
         (await first).ShouldBe(("user", "password", "example.invalid"));
         var second = proxy.AnswerAsync("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
-        var result = await pending;
         (await second.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBe(("user", "password", "example.invalid"));
+        var warm = proxy.AnswerAsync("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+        var result = await pending;
+        (await warm.WaitAsync(TimeSpan.FromSeconds(5), Ct)).ShouldBe(("user", "password", "example.invalid"));
         result.Failure.ShouldBeNull();
         result.Milliseconds.ShouldNotBeNull();
     }

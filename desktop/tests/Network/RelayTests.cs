@@ -44,7 +44,7 @@ public sealed class RelayTests
 
         results.Select(r => r.Failure).ShouldBe([null, null, LatencyFailure.NoResponse], string.Join(", ", results));
         results[0].Milliseconds.ShouldNotBeNull();
-        site.Requests.ShouldBe(2, "до сайта дошли запросы только через серверы с верным паролем");
+        site.Requests.ShouldBe(4, "до сайта дошли прогрев и замер только через серверы с верным паролем");
     }
 
     [Fact]

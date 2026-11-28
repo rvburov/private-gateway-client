@@ -102,10 +102,27 @@ public sealed class CheckPageTests : WindowHarness
         // Ошибки и предупреждения — отдельным разделом отчета, до обычного журнала: при подробном журнале ядра последние строки
         // заняты его событиями, и ошибка первой попытки подключения в отчет не попадала (у пользователя 2026-10-31).
         var report = page.BuildReport().Split(Environment.NewLine);
-        var problems = Array.IndexOf(report, "Ошибки и предупреждения (весь журнал окна)");
+        var problems = Array.IndexOf(report, "Ошибки и предупреждения после смены состояния");
         problems.ShouldBeGreaterThan(0);
         report[problems + 1].ShouldContain(" WRN ");
         problems.ShouldBeLessThan(Array.IndexOf(report, "Журнал (секреты скрыты)"));
+
+        Time.Advance(TimeSpan.FromMinutes(1));
+        shell.NavigateCommand.Execute(Pages.Servers);
+        var next = (ServersPageViewModel)shell.CurrentPage!;
+        var working = next.Groups[0].Rows.Single(row => row.Name == "Нидерланды 01");
+        var switching = working.ChooseCommand.ExecuteAsync(working.Id);
+        Time.Advance(SimulatedGatewayClient.ConnectDelay);
+        await switching;
+        WaitFor(() => shell.Protection.Status.State == ConnectionState.Connected);
+        var current = OpenCheck(shell);
+        Finish(current);
+        var later = current.BuildReport().Split(Environment.NewLine);
+        var history = Array.IndexOf(later, "История до текущего состояния: прежние ошибки и предупреждения");
+        history.ShouldBeGreaterThan(0);
+        later[history + 1].ShouldContain(" WRN ");
+        later.Take(history).ShouldNotContain(line => line.Contains("not responding", StringComparison.Ordinal),
+            "старый отказ не становится ошибкой рабочего подключения");
     }
 
     [Fact]

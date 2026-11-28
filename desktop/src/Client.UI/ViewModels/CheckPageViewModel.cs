@@ -575,9 +575,9 @@ public sealed partial class CheckPageViewModel : ObservableObject, IDisposable
         var problems = _gateway.Journal.Where(e => e.Level is JournalLevel.Warning or JournalLevel.Error).ToList();
         if (problems.Count > 0)
         {
-            lines.Add(string.Empty);
-            lines.Add(loc["diag.report.problems"]);
-            lines.AddRange(ProblemLines(problems, loc["diag.report.repeated"]));
+            var since = Protection.Status.Since;
+            AddProblems(problems.Where(entry => entry.Time >= since), "diag.report.problems");
+            AddProblems(problems.Where(entry => entry.Time < since), "diag.report.previousProblems");
         }
 
         lines.Add(string.Empty);
@@ -596,6 +596,17 @@ public sealed partial class CheckPageViewModel : ObservableObject, IDisposable
         return text.ToString();
 
         string Known(string? value) => string.IsNullOrWhiteSpace(value) ? loc["diag.report.unknown"] : value;
+
+        void AddProblems(IEnumerable<JournalEntry> entries, string title)
+        {
+            var section = ProblemLines(entries, loc["diag.report.repeated"]).ToArray();
+            if (section.Length > 0)
+            {
+                lines.Add(string.Empty);
+                lines.Add(loc[title]);
+                lines.AddRange(section);
+            }
+        }
 
         // Реальный IP пользователя в отчет не попадает, даже если он сейчас виден сайтам.
         string WithoutRealIp(CheckRowViewModel row) =>

@@ -43,5 +43,24 @@ class PhysicalProbeDnsTest {
         val before = dns.identity()
         shadow.setLinkProperties(wifi, LinkProperties().apply { interfaceName = "wlan0"; setDnsServers(listOf(InetAddress.getByName("198.51.100.53"))) })
         assertNotEquals(before, dns.identity())
+
+        // Порядок allNetworks не определяет рабочую сеть. В сбойном CI wlan0 шел первым,
+        // но сервер был доступен через проверенный Android eth0.
+        val mobile = ShadowNetwork.newInstance(ConnectivityManager.TYPE_MOBILE)
+        val mobileInfo = ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_MOBILE, 0, true, NetworkInfo.State.CONNECTED)
+        shadow.addNetwork(mobile, mobileInfo)
+        shadow.setNetworkCapabilities(mobile, NetworkCapabilities().also {
+            shadowOf(it).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            shadowOf(it).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        })
+        shadow.setLinkProperties(mobile, LinkProperties().apply { interfaceName = "eth0"; setDnsServers(listOf(InetAddress.getByName("203.0.113.53"))) })
+        // Robolectric тоже не обещает порядок allNetworks. Проверенной делаем вторую физическую
+        // сеть, чтобы прежний выбор первой гарантированно воспроизводил ошибку независимо от порядка.
+        val physical = manager.allNetworks.filter { it == wifi || it == mobile }
+        val validated = physical.last()
+        shadowOf(requireNotNull(manager.getNetworkCapabilities(validated))).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        assertEquals(validated, ServerTcp.underlying(context))
+        assertEquals(listOf(if (validated == mobile) "203.0.113.53" else "198.51.100.53"), dns.current())
+        assertNotEquals(before, dns.identity())
     }
 }

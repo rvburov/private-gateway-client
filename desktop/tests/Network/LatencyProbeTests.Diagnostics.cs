@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Microsoft.Extensions.Time.Testing;
 using PrivateGateway.Client.Core.Servers;
 using PrivateGateway.Client.Service.Cores;
 
@@ -8,6 +9,22 @@ namespace PrivateGateway.Client.Tests.Network;
 
 public sealed partial class LatencyProbeTests
 {
+    [Fact]
+    public async Task The_list_measures_the_second_request_on_the_same_connection_without_setup_time()
+    {
+        using var proxy = new ProbeSocks();
+        var clock = new FakeTimeProvider();
+        var serving = proxy.ServeAsync("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+            responses: 2, beforeResponse: index => clock.Advance(index == 0 ? TimeSpan.FromSeconds(2) : TimeSpan.FromMilliseconds(7)));
+
+        var result = await LatencyProbe.RequestAsync(proxy.Port, new Uri("http://probe.example.com/"), TimeSpan.FromSeconds(5), clock,
+            TestContext.Current.CancellationToken);
+        await serving;
+
+        result.Milliseconds.ShouldBe(7, "установка соединения и первый запрос не входят в пинг, как на главной");
+        result.Failure.ShouldBeNull();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -32,6 +49,7 @@ public sealed partial class LatencyProbeTests
                 await proxy.ServeAsync(null);
             }
 
+            await proxy.ServeAsync("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             await proxy.ServeAsync("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         }
     }
@@ -190,7 +208,7 @@ public sealed partial class LatencyProbeTests
             _stop.Dispose();
         }
 
-        public async Task ServeAsync(string? response)
+        public async Task ServeAsync(string? response, int responses = 1, Action<int>? beforeResponse = null)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, TestContext.Current.CancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -207,26 +225,30 @@ public sealed partial class LatencyProbeTests
             await Read(stream, 2, ct);
             await stream.WriteAsync(new byte[] { 5, 0, 0, 1, 127, 0, 0, 1, 0, 80 }, ct);
             using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-            while (await reader.ReadLineAsync(ct) is { Length: > 0 })
+            for (var index = 0; index < responses; index++)
             {
-            }
-
-            RequestRead.TrySetResult();
-            if (response is not null)
-            {
-                await stream.WriteAsync(Encoding.ASCII.GetBytes(response), ct);
-            }
-            else
-            {
-                try
+                while (await reader.ReadLineAsync(ct) is { Length: > 0 })
                 {
-                    while (await stream.ReadAsync(new byte[1], ct) > 0)
-                    {
-                    }
                 }
-                catch (IOException)
+
+                RequestRead.TrySetResult();
+                beforeResponse?.Invoke(index);
+                if (response is not null)
                 {
-                    // Проверка закрыла соединение по отмене или сроку.
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(response), ct);
+                }
+                else
+                {
+                    try
+                    {
+                        while (await stream.ReadAsync(new byte[1], ct) > 0)
+                        {
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        // Проверка закрыла соединение по отмене или сроку.
+                    }
                 }
             }
         }

@@ -11,6 +11,7 @@ namespace PrivateGateway.Client.Service;
 
 public sealed partial class Gateway
 {
+    private long _latencyCheck;
     /// <summary>Задержка через каждый сервер — запросом через ядро (<see cref="LatencyProbe"/>).</summary>
     public async Task<V1.MeasureLatencyReply> MeasureLatencyAsync(V1.MeasureLatencyRequest request, CancellationToken cancellationToken = default)
         => await MeasureLatencyCoreAsync(request, null, cancellationToken).ConfigureAwait(false);
@@ -65,6 +66,27 @@ public sealed partial class Gateway
         Action<V1.LatencyResult, int, ConnectionStatus, ProbeLink?>? progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var check = Interlocked.Increment(ref _latencyCheck);
+        var started = _time.GetTimestamp();
+        var completed = false;
+        _journal.Add(JournalLevel.Info, "service", $"Проверка серверов {check}: начало, профилей {request.Targets.Count}; {Status.Mode}/{Status.State}");
+        try
+        {
+            var reply = await MeasureLatencyRunAsync(request, progress, check, cancellationToken).ConfigureAwait(false);
+            completed = reply.Results.Count == request.Targets.Count;
+            return reply;
+        }
+        finally
+        {
+            var result = completed ? "завершена" : "прервана, готовые результаты сохранены";
+            _journal.Add(JournalLevel.Info, "service", $"Проверка серверов {check}: {result}; длительность {(long)_time.GetElapsedTime(started).TotalMilliseconds} мс");
+        }
+    }
+
+    private async Task<V1.MeasureLatencyReply> MeasureLatencyRunAsync(V1.MeasureLatencyRequest request,
+        Action<V1.LatencyResult, int, ConnectionStatus, ProbeLink?>? progress, long check, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
         var session = Volatile.Read(ref _session);
         var status = Status;
         var active = _probe;
@@ -104,7 +126,7 @@ public sealed partial class Gateway
         }
 
         var throughVpn = status is { Mode: ConnectionMode.Vpn, State: ConnectionState.Connected, IsPaused: false, LocalSiteFilter: false };
-        var route = throughVpn ? "vpn" : "direct";
+        const string route = "direct";
         var connection = request.Connection?.ToCore() ?? _request?.Connection ?? ConnectionSettings.Default;
         if (status.NetworkUnavailable)
         {
@@ -123,7 +145,7 @@ public sealed partial class Gateway
         {
             // Транспорт кандидата проверяется от этой машины, даже когда другой профиль уже включен.
             // Цепочка через действующий сервер искажала задержку и не работала при запрете выхода к соседним профилям.
-            var measuredBlocked = await MeasureProtectedLatencyAsync(servers, ordinals, connection, () => IsCurrentLatency(session, status, active),
+            var measuredBlocked = await MeasureProtectedLatencyAsync(servers, ordinals, connection, check, () => IsCurrentLatency(session, status, active),
                 (index, result) => progress?.Invoke(result.ToContract(ids[index]), session, status, active), cancellationToken).ConfigureAwait(false);
             if (measuredBlocked is not null)
             {
@@ -159,11 +181,9 @@ public sealed partial class Gateway
         var results = new LatencyResult[servers.Count];
         var attempts = new IReadOnlyList<ProbeReachability>?[servers.Count];
         var retryTimeout = TimeSpan.FromSeconds(Math.Clamp(connection.ConnectTimeoutSeconds, 5, 30));
-        // Другой профиль под VPN проверяем явно через защищенный вход действующего ядра. Не расширяем
-        // правила брандмауэра и не надеемся на неявный перехват TUN: путь пробы виден в результате.
-        var upstream = throughVpn && active is not null
-            ? new XrayProbeUpstream(active.Port, new SocksAccount(active.User, active.Password)) : null;
-        var outside = throughVpn ? null : VpnTunnel.OutsideInterface(_options.Routes);
+        // Без блока ядро само привязывает сокеты к физической карте. Цепочки через выбранный VPN нет
+        // и при выключенном Kill Switch. Неизвестный внешний путь не выдается за прямой.
+        var outside = VpnTunnel.OutsideInterface(_options.Routes);
         using var measureStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var probeToken = measureStop.Token;
         await Task.WhenAll(GuardAsync(MeasureActiveAsync), GuardAsync(MeasureOthersAsync)).ConfigureAwait(false);
@@ -183,11 +203,13 @@ public sealed partial class Gateway
 
         async Task MeasureOthersAsync()
         {
-            IReadOnlyList<LatencyResult> measured = indexes.Length == 0 ? [] : _options.XrayPath is { } xray && File.Exists(xray)
+            IReadOnlyList<LatencyResult> measured = indexes.Length == 0 ? []
+                : throughVpn && outside is null ? indexes.Select(_ => new LatencyResult(null, LatencyFailure.CoreFailed, "ProtectionBlocked")).ToArray()
+                : _options.XrayPath is { } xray && File.Exists(xray)
                 ? await LatencyProbe.MeasureProgressAsync(xray, _options.SingBoxPath, indexes.Select(i => servers[i]).ToArray(), connection,
                     _options.LatencyTarget, LatencyTimeout, _time,
                     (index, failed) => attempts[indexes[index]] = failed,
-                    (index, result) => Publish(indexes[index], result), upstream, outside, retryTimeout, probeToken).ConfigureAwait(false)
+                    (index, result) => Publish(indexes[index], result), outside: outside, retryTimeout: retryTimeout, cancellationToken: probeToken).ConfigureAwait(false)
                 : indexes.Select(_ => LatencyResult.Failed(LatencyFailure.CoreFailed)).ToArray();
             for (var i = 0; i < indexes.Length; i++)
             {
@@ -235,7 +257,7 @@ public sealed partial class Gateway
                 // Снимок режима относится к началу замера и не выдается за доказательство фактического маршрута.
                 _journal.Add(JournalLevel.Warning, "service",
                     $"Замер профиля #{ordinals[i]} ({server.Protocol}/{server.Transport.Kind}/{server.Security.Kind}; {path}; "
-                    + $"при старте {status.Mode}/{status.State}): "
+                    + $"при старте {status.Mode}/{status.State}; проверка {check}): "
                     + string.Join("; ", failed.Select((attempt, index) => $"попытка {index + 1}: {attempt.Description}")));
             }
         }

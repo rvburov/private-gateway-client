@@ -78,9 +78,10 @@ public sealed class GatewayStrictLatencyTests : IDisposable
         firewall.Last.Lookup.ShouldBeNull();
         firewall.Last.Servers.ShouldBe(preserved.Servers);
         policies.ShouldAllBe(policy => policy.Servers.SequenceEqual(preserved.Servers), "общего разрешения адресам не добавляли");
-        sockets.ShouldBe([new IPEndPoint(IPAddress.Loopback, port)]);
+        sockets.ShouldNotBeEmpty();
+        sockets.ShouldAllBe(endpoint => endpoint.Equals(new IPEndPoint(IPAddress.Loopback, port)));
         names.ShouldBe(byName ? ["candidate.example.com"] : []);
-        site.Requests.ShouldBe(1);
+        site.Requests.ShouldBe(2);
     }
 
     [Theory]
@@ -137,6 +138,62 @@ public sealed class GatewayStrictLatencyTests : IDisposable
         finally
         {
             listener.Stop();
+        }
+    }
+
+    [Theory]
+    [InlineData("vless", 9)]
+    [InlineData("vless-xhttp", 20)]
+    public async Task A_queued_profile_starts_before_the_first_eight_have_all_finished_under_vpn(string transport, int count)
+    {
+        Assert.SkipWhen(XrayKit.Xray is null, "нет сборки Xray — scripts/get-xray.sh");
+        using var site = new LocalSite("204");
+        var port = XrayKit.FreePort();
+        var (alive, config) = XrayKit.Pair(transport, port);
+        using var server = await XrayKit.Start(config, port);
+        var silent = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        try
+        {
+            var firewall = new Firewall();
+            var boot = Path.Combine(_root, "queue-boot.json");
+            BootBlock.Save(boot, new HeldBlock(new KillSwitchPolicy(null, [], Persistent: true), "previous.example.com", Boot: true, Strict: true));
+            await using var gateway = new Gateway(new GatewayOptions(XrayKit.Xray, true, site.Url, KillSwitch: firewall, BootBlock: boot,
+                DiagnosticConnect: (endpoint, _, _, token) => DiagnosticProxy.ConnectMarkedAsync(endpoint, null, 0, token)),
+                TimeProvider.System, new ServiceJournal(TimeProvider.System));
+            ConnectedSnapshot(gateway);
+            var request = new V1.MeasureLatencyRequest
+            {
+                Connection = (PrivateGateway.Client.Core.Settings.AppSettings.Default with
+                { Connection = PrivateGateway.Client.Core.Settings.ConnectionSettings.Default with { ConnectTimeoutSeconds = 30 } }).ToConnection()
+            };
+            for (var index = 0; index < count; index++)
+            {
+                var candidate = index == 0 ? alive with { Port = ((IPEndPoint)silent.LocalEndpoint).Port } : alive;
+                request.Targets.Add(new V1.LatencyTarget { Id = index.ToString(System.Globalization.CultureInfo.InvariantCulture), Server = candidate.ToContract(string.Empty) });
+            }
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            stop.CancelAfter(TimeSpan.FromSeconds(20));
+            var seen = new List<string>();
+            var last = (count - 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await foreach (var item in gateway.MeasureLatencyProgressAsync(request, stop.Token))
+            {
+                seen.Add(item.Id);
+                if (item.Id == last)
+                {
+                    item.Reachable.ShouldBeTrue();
+                    break;
+                }
+            }
+            seen.ShouldContain(last);
+            seen.ShouldNotContain("0", "тайм-аут первого профиля не задерживает новую работу после освобождения места");
+            firewall.Last.Lookup.ShouldBeNull();
+            firewall.Disables.ShouldBe(0);
+            gateway.Status.State.ShouldBe(ConnectionState.Connected);
+        }
+        finally
+        {
+            silent.Stop();
         }
     }
 

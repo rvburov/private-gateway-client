@@ -33,9 +33,12 @@ public sealed class GatewayLatencyDiagnosticsTests
         var log = service.Journal.Tail(ServiceJournal.Capacity).Where(entry => entry.Message.StartsWith("Замер профиля #", StringComparison.Ordinal))
             .ShouldHaveSingleItem();
         log.Level.ShouldBe(JournalLevel.Warning);
-        log.Message.ShouldContain("#2 (Vless/Tcp/None; отдельное ядро замера; при старте Vpn/Off)");
+        log.Message.ShouldContain("#2 (Vless/Tcp/None; отдельное ядро замера; при старте Vpn/Off; проверка 1)");
         log.Message.ShouldContain("попытка 1:");
         log.Message.ShouldContain("попытка 2:");
+        log.Message.ShouldContain("Установка соединения и первый запрос:");
+        service.Journal.Tail(ServiceJournal.Capacity).ShouldContain(entry => entry.Message.StartsWith("Проверка серверов 1: начало", StringComparison.Ordinal));
+        service.Journal.Tail(ServiceJournal.Capacity).ShouldContain(entry => entry.Message.StartsWith("Проверка серверов 1: завершена", StringComparison.Ordinal));
         foreach (var secret in new[] { failed.Name, failed.Host, failed.Credentials.Uuid!, "private-profile-id", "private-health-path" })
         {
             log.Message.ShouldNotContain(secret);

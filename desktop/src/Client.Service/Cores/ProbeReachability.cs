@@ -17,11 +17,15 @@ public enum ProbeFailure
     Network,
 }
 
+/// <summary>Этап проверочного запроса; TLS сайта не объявляется ошибкой REALITY сервера.</summary>
+public enum ProbeStage { ConnectAndRequest, OpenConnection }
+
 /// <summary>
 /// Ответ пробы и безопасная причина отказа. Адрес запроса, учетные данные и тексты исключений здесь не сохраняются:
 /// исключение HttpClient может включать адрес с секретным путем. Любой HTTP-ответ подтверждает доступность пути.
 /// </summary>
-public sealed record ProbeReachability(int? StatusCode, ProbeFailure? Failure, HttpRequestError? HttpError = null, SocketError? SocketFailure = null)
+public sealed record ProbeReachability(int? StatusCode, ProbeFailure? Failure, HttpRequestError? HttpError = null, SocketError? SocketFailure = null,
+    ProbeStage Stage = ProbeStage.ConnectAndRequest)
 {
     public bool Reached => StatusCode is not null;
 
@@ -46,7 +50,8 @@ public sealed record ProbeReachability(int? StatusCode, ProbeFailure? Failure, H
                 ProbeFailure.Protocol => "Ошибка протокола или неполный HTTP-ответ",
                 _ => "Сетевая ошибка при проверке связи",
             };
-            return reason + (HttpError is { } http ? "; HTTP-клиент: " + http : string.Empty)
+            return (Stage == ProbeStage.OpenConnection ? "Запрос после установки соединения: " : "Установка соединения и первый запрос: ")
+                + reason + (HttpError is { } http ? "; HTTP-клиент: " + http : string.Empty)
                 + (SocketFailure is { } socket ? "; сокет: " + socket : string.Empty);
         }
     }

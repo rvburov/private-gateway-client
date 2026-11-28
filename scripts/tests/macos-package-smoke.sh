@@ -8,7 +8,7 @@
 # компьютере пользователя не запускать — ставит службу:
 #
 #   scripts/tests/macos-package-smoke.sh <версия>
-set -euo pipefail
+set -Eeuo pipefail
 
 version=${1:?версия выпуска}
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -29,13 +29,17 @@ app="/Applications/Private Gateway.app"
 trap 'hdiutil detach "$mnt" -quiet 2> /dev/null || true; sudo rm -rf "$app"' EXIT
 
 fail() {
+  trap - ERR
   echo "НЕ ТАК: $*" >&2
   if [ -n "${update_work:-}" ]; then
     sudo launchctl print "system/$update_label" || true
     sudo cat "$update_work/install.log" || true
+    mkdir -p artifacts/macos-diagnostics
+    sudo cp "$update_work/install.log" artifacts/macos-diagnostics/ 2>/dev/null || true
   fi
   exit 1
 }
+trap 'fail "строка $LINENO: $BASH_COMMAND"' ERR
 
 source scripts/tests/macos-launchd-smoke.sh
 
@@ -132,6 +136,7 @@ run_update() {
 }
 sudo touch "$app/Contents/Resources/updater-smoke.marker"
 run_update "$version"
+echo "Обновление пакета и службы завершено"
 sudo grep -q 'result=0 committed=1' "$update_work/install.log" || { sudo cat "$update_work/install.log"; fail "обновление пакета и службы"; }
 [ ! -e "$app/Contents/Resources/updater-smoke.marker" ] || fail "пакет окна не заменен"
 [ "$("$service/PrivateGatewayService" --version)" = "Private Gateway Service $version (IPC v1)" ] || fail "служба не обновлена вместе с окном"
@@ -139,6 +144,7 @@ codesign --verify --deep --strict "$app" || fail "обновленный пак�
 sudo rm "$update_work/install.log"
 sudo rmdir "$update_work/mount"
 run_update '0.0.0'
+echo "Проверка отказа другой версии завершена"
 sudo grep -q 'committed=0' "$update_work/install.log" || fail "чужая версия не отклонена"
 codesign --verify --deep --strict "$app" || fail "отказ обновления изменил пакет"
 [ -S /var/run/private-gateway/ipc.sock ] || fail "отказ обновления остановил службу"
@@ -159,6 +165,7 @@ hdiutil create -quiet -srcfolder "$failed_work/image" -format UDZO "$failed_work
 sudo rm "$update_work/install.log"
 sudo rmdir "$update_work/mount"
 run_update "$version" "$failed_work/failed.dmg"
+echo "Проверка отказа установки службы завершена"
 sudo grep -q 'committed=0' "$update_work/install.log" || fail "отказ установки службы не замечен"
 [ "$(shasum -a 256 "$app/Contents/MacOS/PrivateGatewayService" | cut -d ' ' -f 1)" = "$old_host_hash" ] || fail "прежний пакет не возвращен после отказа службы"
 codesign --verify --deep --strict "$app" || fail "после возврата пакет поврежден"

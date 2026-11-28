@@ -18,8 +18,8 @@ public sealed record ServerProbe(int Port, NetworkCredential? Credentials, Uri T
 /// <summary>
 /// Задержка серверов через настоящее ядро, а не пинг адреса: одно ядро на все серверы
 /// (<see cref="XrayConfigBuilder.BuildProbe"/>), через вход каждого — запрос HTTP к проверочному
-/// адресу. Задержка — время запроса вместе с установкой соединения через сервер: так ее почувствует
-/// пользователь. Ответил — сервер доступен; ответ проверочного адреса, а не его код, и есть проверка.
+/// адресу. Первый запрос устанавливает соединение, второй измеряет задержку по нему, как на главной.
+/// Ответил — сервер доступен; ответ проверочного адреса, а не его код, и есть проверка.
 /// </summary>
 public static class LatencyProbe
 {
@@ -175,14 +175,21 @@ public static class LatencyProbe
     public static async Task<ProbeReachability> CheckAsync(ServerProbe probe, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
-        using var handler = new SocketsHttpHandler
-        {
-            Proxy = new FixedProxy(new Uri($"socks5://127.0.0.1:{probe.Port}")) { Credentials = probe.Credentials },
-            UseProxy = true,
-            AllowAutoRedirect = false,
-            UseCookies = false,
-        };
-        using var http = new HttpClient(handler) { Timeout = probe.Timeout };
+        using var http = Client(probe);
+        return await CheckAsync(http, probe, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static HttpClient Client(ServerProbe probe) => new(new SocketsHttpHandler
+    {
+        Proxy = new FixedProxy(new Uri($"socks5://127.0.0.1:{probe.Port}")) { Credentials = probe.Credentials },
+        UseProxy = true,
+        AllowAutoRedirect = false,
+        UseCookies = false,
+    })
+    { Timeout = probe.Timeout };
+
+    private static async Task<ProbeReachability> CheckAsync(HttpClient http, ServerProbe probe, CancellationToken cancellationToken)
+    {
         try
         {
             using var response = await http.GetAsync(probe.Target, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
@@ -396,9 +403,15 @@ public static class LatencyProbe
         foreach (var endpoint in new[] { target, target == DefaultTarget ? DefaultTrace : target })
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var started = time.GetTimestamp();
             var budget = attempts.Count > 0 && attempts[^1].Failure == ProbeFailure.Timeout && retryTimeout is { } extended && extended > timeout ? extended : timeout;
-            var result = await CheckAsync(new ServerProbe(port, credentials, endpoint, budget), cancellationToken).ConfigureAwait(false);
+            var probe = new ServerProbe(port, credentials, endpoint, budget);
+            using var http = Client(probe);
+            var result = await CheckAsync(http, probe, cancellationToken).ConfigureAwait(false);
+            var started = time.GetTimestamp();
+            if (result.Reached)
+            {
+                result = (await CheckAsync(http, probe, cancellationToken).ConfigureAwait(false)) with { Stage = ProbeStage.OpenConnection };
+            }
             attempts.Add(result);
             if (result.Reached)
             {

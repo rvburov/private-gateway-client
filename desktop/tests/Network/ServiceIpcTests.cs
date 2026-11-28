@@ -288,7 +288,7 @@ public sealed class ServiceIpcTests
         (results["broken"] with { CheckedAt = null }).ShouldBe(LatencyResult.Failed(LatencyFailure.Unsupported),
             "цель без сервера — не поддерживается, а не ошибка службы");
         results["broken"].CheckedAt.ShouldNotBeNull("неудачная проба тоже имеет время попытки");
-        site.Requests.ShouldBe(1);
+        site.Requests.ShouldBe(2, "первый запрос прогревает соединение, второй измеряет пинг");
     }
 
     [Theory]

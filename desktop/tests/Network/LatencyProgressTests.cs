@@ -53,7 +53,7 @@ public sealed class LatencyProgressTests
         {
             results[0].Milliseconds.ShouldNotBeNull();
             results[0].Failure.ShouldBeNull();
-            site.Requests.ShouldBe(1);
+            site.Requests.ShouldBe(2);
         }
         else
         {

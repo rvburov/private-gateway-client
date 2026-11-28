@@ -22,6 +22,7 @@ public sealed class DiagnosticProxy : IAsyncDisposable
     private readonly SemaphoreSlim _slots = new(MaxConnections);
     private readonly ConcurrentDictionary<long, Task> _connections = new();
     private readonly Dictionary<(string Host, int Port), IPAddress[]> _allowed = [];
+    private readonly ConcurrentDictionary<(string Host, int Port), bool> _transport = new();
     private readonly Func<IPEndPoint, string?, uint, CancellationToken, ValueTask<Socket>> _connect;
     private readonly string? _adapter;
     private readonly uint _mark;
@@ -64,6 +65,8 @@ public sealed class DiagnosticProxy : IAsyncDisposable
     }
 
     public XrayProbeUpstream Upstream { get; }
+
+    public bool? TransportConnected(TransportEndpoint endpoint) => _transport.TryGetValue((Normalize(endpoint.Host), endpoint.Port), out var result) ? result : null;
 
     public async ValueTask DisposeAsync()
     {
@@ -181,6 +184,7 @@ public sealed class DiagnosticProxy : IAsyncDisposable
                 // После аутентификации срок относится к соединению с кандидатом; копирование живет лишь до конца замера.
                 deadline.CancelAfter(_timeout);
                 Socket? remote = null;
+                _transport[(Normalize(host), port)] = false;
                 foreach (var address in addresses)
                 {
                     using var addressStop = CancellationTokenSource.CreateLinkedTokenSource(handshake.Token);
@@ -191,6 +195,7 @@ public sealed class DiagnosticProxy : IAsyncDisposable
                     try
                     {
                         remote = await _connect(new IPEndPoint(address, port), _adapter, _mark, addressStop.Token).ConfigureAwait(false);
+                        _transport[(Normalize(host), port)] = true;
                         break;
                     }
                     catch (Exception error) when (error is SocketException or IOException)
