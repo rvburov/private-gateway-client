@@ -1,0 +1,8 @@
+<Project>
+  <Import Project="../../Directory.Build.props" />
+  <!-- File-based утилиты тестов не разделяют вывод с scripts/package.cs: после упаковки
+       иначе запуск проверки мог использовать готовый исполняемый файл упаковщика. -->
+  <PropertyGroup>
+    <ArtifactsPath>$(MSBuildThisFileDirectory)../../artifacts/script-tests</ArtifactsPath>
+  </PropertyGroup>
+</Project>

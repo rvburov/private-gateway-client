@@ -247,6 +247,7 @@ jobs:
       - name: Системный помощник launchd и перезапуск окна
         run: scripts/tests/macos-launchd-smoke.sh
       - name: Сборка и установщики
+        id: test_package
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -259,6 +260,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/tests/macos-package-smoke.sh "$VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && steps.test_package.outcome == 'success'
         with:
           name: macOS-Apple-Silicon-test-${{ steps.version.outputs.version }}
           path: |
