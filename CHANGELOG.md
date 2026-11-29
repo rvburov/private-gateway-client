@@ -21,7 +21,7 @@
 
 ## [Не выпущено]
 
-## [0.4.5]
+## [0.4.5] — 2026-11-29
 
 ### Исправлено
 
@@ -242,7 +242,8 @@
 - Программа пока не подписана сертификатом разработчика: при первом запуске Windows и macOS попросят подтверждение —
   что нажать, написано на странице выпуска.
 
-[Не выпущено]: https://github.com/rvburov/private-gateway-client/compare/v0.4.4...HEAD
+[Не выпущено]: https://github.com/rvburov/private-gateway-client/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/rvburov/private-gateway-client/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/rvburov/private-gateway-client/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/rvburov/private-gateway-client/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/rvburov/private-gateway-client/compare/v0.4.1...v0.4.2
