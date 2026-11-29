@@ -17,21 +17,47 @@ public sealed class CoreProcess : IDisposable
     private const int SigTerm = 15;
 
     private readonly Process _process;
+    private readonly int _id;
+    private readonly CoreLedger? _ledger;
     private CoreProcess? _companion;
+    private ExitSnapshot? _exit;
+
+    private sealed record ExitSnapshot(int Code);
 
     private CoreProcess(Process process, CoreLedger? ledger)
     {
         _process = process;
-        var id = process.Id;
+        _id = process.Id;
+        _ledger = ledger;
         process.OutputDataReceived += (_, e) => Line(e.Data);
         process.ErrorDataReceived += (_, e) => Line(e.Data);
-        process.EnableRaisingEvents = true;
         process.Exited += (_, _) =>
         {
-            ledger?.Remove(id);
-            Volatile.Read(ref _companion)?.Kill();
-            Exited?.Invoke(this, EventArgs.Empty);
+            // Process.RaiseOnExited держит monitor самого Process. Подписчик службы берет
+            // свой замок и читает HasExited: синхронная передача создавала инверсию замков.
+            // В очередь уходит все уведомление, включая реестр и связанное ядро.
+            ThreadPool.QueueUserWorkItem(static core => core.NotifyExited(), this, preferLocal: false);
         };
+        process.EnableRaisingEvents = true;
+    }
+
+    private void NotifyExited()
+    {
+        try
+        {
+            Volatile.Write(ref _exit, new ExitSnapshot(_process.ExitCode));
+        }
+        catch (InvalidOperationException)
+        {
+            // Владелец уже освободил Process до обработки очереди. Уведомлять его
+            // об остановленном объекте не нужно; реестр и связанное ядро все равно убираются.
+        }
+        _ledger?.Remove(_id);
+        Volatile.Read(ref _companion)?.Kill();
+        if (Volatile.Read(ref _exit) is not null)
+        {
+            Exited?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     /// <summary>
@@ -46,12 +72,12 @@ public sealed class CoreProcess : IDisposable
     /// <summary>Ядро завершилось — само или по <see cref="StopAsync"/>.</summary>
     public event EventHandler? Exited;
 
-    public bool HasExited => _process.HasExited;
+    public bool HasExited => Volatile.Read(ref _exit) is not null || _process.HasExited;
 
     /// <summary>Номер процесса — для журнала.</summary>
-    public int Id => _process.Id;
+    public int Id => _id;
 
-    public int ExitCode => _process.ExitCode;
+    public int ExitCode => Volatile.Read(ref _exit)?.Code ?? _process.ExitCode;
 
     /// <summary>Номер процесса ретранслятора (<see cref="Attach"/>) — для журнала; null — его нет.</summary>
     public int? CompanionId => Volatile.Read(ref _companion)?.Id;
@@ -144,6 +170,9 @@ public sealed class CoreProcess : IDisposable
         KillForStop(() => _process.HasExited, () => _process.Kill(entireProcessTree: true));
 
         await _process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        // Явная остановка подтверждает и очистку реестра до ответа службы,
+        // независимо от того, успела ли очередь доставить событие выхода.
+        _ledger?.Remove(_id);
         if (Volatile.Read(ref _companion) is { } companion)
         {
             await companion.StopAsync(cancellationToken: cancellationToken).ConfigureAwait(false);

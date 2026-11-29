@@ -1317,7 +1317,8 @@ public sealed partial class Gateway : IAsyncDisposable
     /// </summary>
     private void OnCoreExited(int session, CoreProcess process)
     {
-        if (Volatile.Read(ref _core) is { } current && !ReferenceEquals(current, process))
+        if (session != Volatile.Read(ref _session)
+            || Volatile.Read(ref _core) is { } current && !ReferenceEquals(current, process))
         {
             return;
         }
