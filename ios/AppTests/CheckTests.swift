@@ -173,6 +173,8 @@ final class CheckTests: XCTestCase {
 
         let delay = DelayBreakdown(toServer: 38, through: 42, fresh: 160, measuredAt: at.addingTimeInterval(12))
         XCTAssertEqual(DelayLook.rows(delay, texts).map(\.value), [texts.diagDelayMs(38), texts.diagDelayMs(42), texts.diagDelayMs(160)])
+        XCTAssertEqual(DelayLook.rows(delay, texts)[1].text, "запрос по открытому соединению")
+        XCTAssertEqual(DelayLook.rows(delay, PgTexts(.english))[1].text, "request over an established connection")
         XCTAssertEqual(delay.rounds, 4.2)
         let reality = ServerItem(id: "a", linkName: "NL", countryCode: "NL", protocol: .vless, security: .reality, transport: .tcp, port: 443)
         XCTAssertEqual(DelayLook.why(delay, server: reality, texts), texts.diagDelayWhy(160, 4, texts.diagDelayRoundsFew, "REALITY", 38))
@@ -272,6 +274,35 @@ final class CheckTests: XCTestCase {
         let file = ReportFile(text: report)
         XCTAssertEqual(ReportFile.readableContentTypes, [.plainText])
         XCTAssertEqual(file.text, report)
+    }
+
+    func testReportSeparatesCurrentProblemsFromHistoryBeforeGroupingRepeats() throws {
+        let journal = [0, 1, 3, 5].map { offset in
+            TunnelLogEntry(time: at.addingTimeInterval(Double(offset)), level: .error, message: "same failure")
+        }
+        let report = CheckReport.text(CheckReportInput(
+            journal: journal, stateStartedAt: at.addingTimeInterval(3), now: at.addingTimeInterval(10)
+        ), texts, timeZone: utc)
+        let currentStart = try XCTUnwrap(report.range(of: texts.diagReportCurrentProblems))
+        let historyStart = try XCTUnwrap(report.range(of: texts.diagReportPreviousProblems))
+        let journalStart = try XCTUnwrap(report.range(of: texts.diagReportJournal))
+        let current = String(report[currentStart.upperBound..<historyStart.lowerBound])
+        let history = String(report[historyStart.upperBound..<journalStart.lowerBound])
+        XCTAssertTrue(current.contains("15:42:03 ERR  same failure  " + texts.diagReportRepeated(2, "15:42:05")))
+        XCTAssertTrue(history.contains("15:42:00 ERR  same failure  " + texts.diagReportRepeated(2, "15:42:01")))
+        XCTAssertFalse(current.contains("15:42:00"))
+        XCTAssertFalse(history.contains("15:42:03"))
+        XCTAssertFalse(report.contains(texts.diagReportProblems), "общий раздел заменен двумя разделенными периодами")
+    }
+
+    func testReportKeepsTheGeneralSectionWhenTheStateBoundaryIsUnknownOrInTheFuture() {
+        let journal = [TunnelLogEntry(time: at, level: .warning, message: "warning")]
+        for boundary in [nil, at.addingTimeInterval(1)] as [Date?] {
+            let report = CheckReport.text(CheckReportInput(journal: journal, stateStartedAt: boundary, now: at), texts, timeZone: utc)
+            XCTAssertTrue(report.contains(texts.diagReportProblems))
+            XCTAssertFalse(report.contains(texts.diagReportCurrentProblems))
+            XCTAssertFalse(report.contains(texts.diagReportPreviousProblems))
+        }
     }
 
     @MainActor

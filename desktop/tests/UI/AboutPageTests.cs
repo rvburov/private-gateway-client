@@ -190,6 +190,68 @@ public sealed class AboutPageTests : WindowHarness
         Text(other, "UpdateSigned").ShouldBe("Подпись проверена");
     }
 
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Waiting_and_verifying_are_visible_and_cannot_start_another_download(bool verifying)
+    {
+        const long total = 100 * 1024 * 1024;
+        var gate = new TaskCompletionSource();
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true });
+        service.Download =
+        [
+            new UpdateProgress(verifying ? total : total / 2, total) { Phase = verifying ? UpdateTransferPhase.Verifying : UpdateTransferPhase.Waiting, Retryable = !verifying },
+            new UpdateProgress(total, total, Ready: true),
+        ];
+        service.DownloadGate = gate.Task;
+        Press(window, "UpdateNow");
+        WaitFor(() => page.UpdateBadge == (verifying ? "Проверка" : "Ожидание"));
+
+        Text(window, "UpdatesTitle").ShouldBe(verifying ? "Проверяем файл" : "Повторная попытка");
+        Text(window, "UpdateProgress").ShouldNotBeNull().ShouldContain(verifying ? "Проверяем размер" : "скачанная часть сохранена");
+        Find<Button>(window, "UpdateNow").IsEnabled.ShouldBeFalse();
+        page.IsUpdateReady.ShouldBeFalse("полученные байты еще не означают проверенный пакет");
+        Snapshot(window, verifying ? "about-update-verifying" : "about-update-waiting");
+
+        gate.SetResult();
+        WaitFor(() => page.IsUpdateReady);
+    }
+
+    [AvaloniaFact]
+    public void Paused_download_keeps_progress_and_offers_resume()
+    {
+        const long total = 100 * 1024 * 1024;
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true });
+        service.Download = [new UpdateProgress(total / 2, total, Error: "нет связи") { Retryable = true }];
+        Press(window, "UpdateNow");
+        WaitFor(() => page.HasUpdateError);
+
+        Find<Button>(window, "UpdateNow").Content.ShouldBe("Продолжить загрузку");
+        Text(window, "UpdatesTitle").ShouldBe("Загрузка приостановлена");
+        Text(window, "UpdateBadge").ShouldBe("Пауза");
+        Find<Button>(window, "UpdateNow").IsEnabled.ShouldBeTrue();
+        page.ShowUpdateProgress.ShouldBeTrue();
+        page.UpdateFraction.ShouldBe(0.5);
+        Text(window, "UpdateError").ShouldStartWith("Загрузка приостановлена. Скачанная часть сохранена");
+        service.Installs.ShouldBeEmpty();
+        Snapshot(window, "about-update-paused");
+    }
+
+    [AvaloniaFact]
+    public void A_verified_package_is_restored_as_ready_without_downloading_or_installing()
+    {
+        const long total = 100 * 1024 * 1024;
+        var (window, page, service) = OpenAboutWith(new UpdateOffer(UpdateState.Available, Time.GetUtcNow(), "99.0.0") { Installable = true });
+        service.PendingUpdate = new PendingUpdate(service.Update!, new UpdateProgress(total, total, Ready: true));
+        var restore = Service<UpdateWatcher>().RestoreAsync();
+        WaitFor(() => restore.IsCompleted && page.IsUpdateReady);
+
+        Find<Button>(window, "UpdateNow").Content.ShouldBe("Перезапустить клиент");
+        service.Downloads.ShouldBeEmpty();
+        service.Installs.ShouldBeEmpty();
+        Snapshot(window, "about-update-restored-ready");
+    }
+
     [AvaloniaFact]
     public void Failed_download_and_install_say_so_and_retry()
     {

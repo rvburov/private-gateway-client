@@ -5,7 +5,8 @@ import SwiftUI
 /// «О программе» (доска 15, решение 555) — как `AboutScreen` Android: карточка программы (знак, название, «Версия 0.1.0 · iOS 18 ·
 /// arm64»), «Компоненты» (клиент, Xray-core, TUN-драйвер iOS), «Приватность» тремя строками и ссылки — лицензии, политика
 /// конфиденциальности и лицензии листами поверх страницы (решение пользователя 2026-11-03, п. 1), «Сообщить о проблеме» (вкладка «Проверка» с отчетом). Карточки «Обновления» нет: приложение iOS
-/// обновляет App Store (решение 555); строк «Служба» и «Hysteria2, TUIC» нет — службы и второго ядра на телефоне нет.
+/// обновляет App Store или TestFlight (решение 555), под карточкой программы есть пояснение канала;
+/// строк «Служба» и «Hysteria2, TUIC» нет — службы и второго ядра на телефоне нет.
 struct AboutView: View {
     let texts: PgTexts
     let about: AboutInfo
@@ -28,6 +29,12 @@ struct AboutView: View {
             VStack(alignment: .leading, spacing: 0) {
                 PgPageHeader(title: texts.settingsAdvAboutTitle, texts: texts, onBack: onBack)
                 appCard.padding(.top, PgSpace.l)
+                Text(AboutLook.updates(texts))
+                    .pgText(PgType.small)
+                    .foregroundStyle(Color(PgColor.Text.secondary))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, PgSpace.s)
+                    .accessibilityIdentifier("about.updates.ios")
 
                 SettingsGroup(title: texts.aboutComponents, inset: PgSpace.xxs) {
                     value(texts.aboutClient, about.app.isEmpty ? "—" : about.app, "about.client")
@@ -145,6 +152,8 @@ struct AboutView: View {
 
 /// Правила «О программе».
 enum AboutLook {
+    static func updates(_ texts: PgTexts) -> String { texts.text(key: "about.updates.ios") ?? "" }
+
     /// «Версия 0.1.0 · iOS 18.1 · arm64» (about.version); чего не известно — «—».
     static func version(_ about: AboutInfo, _ texts: PgTexts) -> String {
         texts.aboutVersion(about.app.isEmpty ? "—" : about.app, about.system.isEmpty ? "—" : about.system, about.arch.isEmpty ? "—" : about.arch)

@@ -39,6 +39,8 @@ struct RootView: View {
     @StateObject private var inspector = InspectorModel()
     /// Скорость туннеля для главной — по счетчикам интерфейса туннеля, пока главная на экране под защитой.
     @StateObject private var speed = SpeedMeter()
+    /// Пинг главной — через активное открытое соединение, отдельно от ручного списка.
+    @StateObject private var activeLatency = ActiveLatencyMeter()
     /// Слои окна: диалог подтверждения, меню у кнопки и подсказка сверху — их зовут блоки любого экрана.
     @StateObject private var layers = PgLayers()
     @State private var tab = AppTab.home
@@ -178,6 +180,9 @@ struct RootView: View {
             }
 
             await speed.run()
+        }
+        .task(id: activeLatencyContext) {
+            await activeLatency.watch(context: activeLatencyContext)
         }
         .onChange(of: model.home.servers) { _ in
             // Список серверов изменился, пока открыт предпросмотр «Добавить» (обновление подписки, удаление): дубли и «уже
@@ -386,7 +391,8 @@ struct RootView: View {
         var ip = inspector.web
         if model.home.status.localSiteFilter { ip.exit = nil }
         ip.info = inspector.ip.info
-        return HomeFacts(blocked: model.blocked, uplink: inspector.uplink, ip: ip, speed: speed.speed, paused: model.paused)
+        return HomeFacts(blocked: model.blocked, uplink: inspector.uplink, ip: ip, speed: speed.speed,
+                         activePing: activeLatency.value(for: activeLatencyContext), paused: model.paused)
     }
 
     /// Что «Проверка» знает о защите и сети: состояние туннеля и профиля VPN, «Блокировка», «Утечка IP», внешний IP и реальный
@@ -397,7 +403,8 @@ struct RootView: View {
             state: state, system: model.systemVpn, error: model.home.status.error, blocked: model.blocked, leak: homeFacts.leak(state),
             killSwitch: model.settings.killSwitch, core: model.coreVersion, ip: inspector.ip, direct: inspector.web.direct, proxy: check.findings.proxy,
             running: check.findings.running, localSiteFilter: model.home.status.localSiteFilter,
-            sessionKey: "\(model.home.status.serverId ?? ""):\(model.home.status.since?.timeIntervalSince1970 ?? 0):\(model.home.status.localSiteFilter)"
+            sessionKey: "\(model.home.status.serverId ?? ""):\(model.home.status.since?.timeIntervalSince1970 ?? 0):\(model.home.status.localSiteFilter)",
+            stateStartedAt: model.reportStateStartedAt
         )
     }
 
@@ -422,6 +429,14 @@ struct RootView: View {
     /// Скорость нужна, пока главная на экране под защитой.
     private var speedWanted: Bool {
         tab == .home && !adding && phase == .active && model.home.status.state == .connected
+    }
+
+    private var activeLatencyContext: String? {
+        ActiveLatencyMeter.context(
+            status: model.home.status, visible: tab == .home && !adding && !model.welcome && account.allowed,
+            active: phase == .active, paused: model.paused != nil, blocked: model.blocked,
+            leak: HomeFacts(ip: inspector.web).leak(model.home.status.state), epoch: model.latencyEpoch
+        )
     }
 
     /// Внешний IP для главной: под защитой — адрес выхода (он же проверка утечки), без защиты и в «Ошибке» без туннеля —

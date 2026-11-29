@@ -29,6 +29,25 @@ public enum ReportParts {
         public let last: TunnelLogEntry
     }
 
+    /// Части истории уже после разделения и группировки. Без надежной границы current содержит весь журнал.
+    public struct ProblemHistory: Equatable, Sendable {
+        public let current: [Problem]
+        public let previous: [Problem]
+        public let split: Bool
+    }
+
+    /// Сначала разделение, затем повторы: одинаковая ошибка до и после подключения не смешивает счетчики.
+    /// Будущая граница или записи из будущего означают ненадежные часы — остается честный общий раздел.
+    public static func problemHistory(_ entries: [TunnelLogEntry], since: Date?, now: Date = Date()) -> ProblemHistory {
+        let timedProblems = entries.filter { $0.level == .warning || $0.level == .error }
+        guard let since, since <= now, !timedProblems.contains(where: { $0.time.map { $0 > now } ?? true }) else {
+            return ProblemHistory(current: problems(entries), previous: [], split: false)
+        }
+        let current = entries.filter { $0.time.map { $0 >= since } ?? false }
+        let previous = entries.filter { $0.time.map { $0 < since } ?? true }
+        return ProblemHistory(current: problems(current), previous: problems(previous), split: true)
+    }
+
     /// Ошибки и предупреждения журнала — одинаковые (уровень и текст после `SecretMasker`) одной строкой с числом повторов, по
     /// порядку первого появления. Так ошибка первой попытки не теряется среди обычных событий подробного журнала.
     public static func problems(_ entries: [TunnelLogEntry]) -> [Problem] {

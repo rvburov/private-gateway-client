@@ -16,6 +16,9 @@ import javax.inject.Singleton
 class TunnelMonitor @Inject constructor() {
     private val current = MutableStateFlow(TunnelStatus())
     private val closed = MutableStateFlow(false)
+    private data class Baseline(val status: TunnelStatus, val at: Long)
+    @Volatile private var baseline: Baseline? = null
+    internal var clock: () -> Long = System::currentTimeMillis
 
     val status: StateFlow<TunnelStatus> = current.asStateFlow()
 
@@ -27,8 +30,26 @@ class TunnelMonitor @Inject constructor() {
     }
 
     fun set(status: TunnelStatus) {
-        current.value = status
+        current.update { before -> recordState(before, status) }
     }
 
-    fun update(change: (TunnelStatus) -> TunnelStatus) = current.update(change)
+    fun update(change: (TunnelStatus) -> TunnelStatus) = current.update { before -> recordState(before, change(before)) }
+
+    /**
+     * Реальное время перехода для истории отчета. since остается elapsedRealtime и с журналом не сравнивается.
+     * Если окно уже показывает другое состояние или граница неизвестна, историю не делим предположением.
+     */
+    fun stateStartedAt(expected: TunnelStatus): Long? {
+        val saved = baseline ?: return null
+        return saved.at.takeIf { sameState(saved.status, expected) && sameState(saved.status, current.value) }
+    }
+
+    private fun recordState(before: TunnelStatus, after: TunnelStatus): TunnelStatus {
+        if (!sameState(before, after)) baseline = Baseline(after, clock())
+        return after
+    }
+
+    private fun sameState(a: TunnelStatus, b: TunnelStatus): Boolean =
+        a.state == b.state && a.serverId == b.serverId && a.since == b.since && a.error == b.error &&
+            a.pausedUntil == b.pausedUntil && a.offline == b.offline && a.localOnly == b.localOnly
 }

@@ -40,6 +40,10 @@ public enum UpdateStep
 
     Downloading,
 
+    Waiting,
+
+    Verifying,
+
     /// <summary>Скачано и сверено службой с подписанным манифестом.</summary>
     Ready,
 
@@ -85,6 +89,9 @@ public sealed class UpdateWatcher : IDisposable
     private UpdateChannel _channel;
     private int _accountEpoch;
     private readonly string? _currentVersion;
+    private readonly CancellationTokenSource _lifetime = new();
+    private Task? _restoration;
+    private bool _disposed;
 
     // Версия, о которой окно уже знает (видели в «О программе» или сказали уведомлением): о ней второй раз не говорят.
     private string? _known;
@@ -132,6 +139,11 @@ public sealed class UpdateWatcher : IDisposable
 
     public long Total { get; private set; }
 
+    /// <summary>Есть сохраненное задание: кнопка продолжит загрузку, не начнет новую.</summary>
+    public bool CanResume { get; private set; }
+
+    private bool IsTransferring => Step is UpdateStep.Downloading or UpdateStep.Waiting or UpdateStep.Verifying;
+
     /// <summary>Началась или кончилась проверка, пришел ответ, сдвинулась загрузка. В контексте окна.</summary>
     public event EventHandler? Changed;
 
@@ -156,10 +168,19 @@ public sealed class UpdateWatcher : IDisposable
         _timer = _time.CreateTimer(_ => Post(() => IsDue), null, FirstCheck, Tick);
         _settings.Changed += OnSettingsChanged;
         _feeds.Changed += OnAccountChanged;
+        _ = RestoreAsync();
     }
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
         _timer?.Dispose();
         _settings.Changed -= OnSettingsChanged;
         _feeds.Changed -= OnAccountChanged;
@@ -173,20 +194,29 @@ public sealed class UpdateWatcher : IDisposable
 
     private async Task CheckAsync(bool force, bool announce, CancellationToken cancellationToken = default)
     {
-        if (IsChecking)
+        if (IsChecking || _disposed || IsTransferring || Step == UpdateStep.Installing)
         {
             return;
         }
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        cancellationToken = linked.Token;
         IsChecking = true;
         var accountEpoch = _accountEpoch;
         Changed?.Invoke(this, EventArgs.Empty);
         try
         {
+            await RestoreAsync(cancellationToken).ConfigureAwait(true);
             Attempted = _time.GetUtcNow();
             var channel = _settings.Current.UpdateChannel;
             var (feed, missing) = await FeedAsync(channel, cancellationToken).ConfigureAwait(true);
             if (accountEpoch != _accountEpoch)
+            {
+                return;
+            }
+
+            // Временно недоступный сайт не стирает ранее одобренный проверенный пакет или сохраненную часть.
+            if (missing == UpdateState.Failed && Target is not null)
             {
                 return;
             }
@@ -206,13 +236,21 @@ public sealed class UpdateWatcher : IDisposable
                 return;
             }
 
-            if (Target is not null && Target != offer?.Version && Target != offer?.Rollback && Step is not (UpdateStep.Downloading or UpdateStep.Installing))
+            if (Target is not null && Target != offer?.Version && Target != offer?.Rollback && !IsTransferring && Step != UpdateStep.Installing)
             {
                 // Служба больше не предлагает то, что качали, — загрузка ни к чему.
-                (Step, Received, Total, Target) = (UpdateStep.None, 0, 0, null);
+                (Step, Received, Total, Target, CanResume) = (UpdateStep.None, 0, 0, null, false);
             }
 
             Offer = offer;
+        }
+        catch (Exception)
+        {
+            // Отмена, потеря службы или отказ API не должны выходить из асинхронной команды окна.
+            if (accountEpoch == _accountEpoch && Target is null)
+            {
+                Offer = new UpdateOffer(UpdateState.Failed, _time.GetUtcNow());
+            }
         }
         finally
         {
@@ -244,56 +282,144 @@ public sealed class UpdateWatcher : IDisposable
 
     private async Task FetchAsync(string version, CancellationToken cancellationToken)
     {
-        if (Step is UpdateStep.Downloading or UpdateStep.Installing)
+        if (IsTransferring || Step == UpdateStep.Installing || _disposed)
         {
             return;
         }
 
-        (Step, Received, Total, Target) = (UpdateStep.Downloading, 0, 0, version);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        cancellationToken = linked.Token;
+        if (Target != version)
+        {
+            (Received, Total, CanResume) = (0, 0, false);
+        }
+
+        (Step, Target) = (UpdateStep.Downloading, version);
         var accountEpoch = _accountEpoch;
+        var notifyOnExit = false;
         Changed?.Invoke(this, EventArgs.Empty);
-
-        // Билеты на файлы живут 30 минут — перед загрузкой лента берется заново. Не получили — и качать не по чему.
-        var (feed, missing) = await FeedAsync(_settings.Current.UpdateChannel, cancellationToken).ConfigureAwait(true);
-        if (accountEpoch != _accountEpoch)
+        try
         {
-            return;
-        }
-
-        if (missing is not null)
-        {
-            if (missing == UpdateState.NoFeed)
-            {
-                // Отзыв входа — состояние аккаунта, а не неудача скачивания прежнего предложения.
-                Offer = new UpdateOffer(UpdateState.NoFeed, _time.GetUtcNow());
-                (Step, Received, Total, Target) = (UpdateStep.None, 0, 0, null);
-            }
-            else
-            {
-                Step = UpdateStep.DownloadFailed;
-            }
-
-            Changed?.Invoke(this, EventArgs.Empty);
-            return;
-        }
-
-        await foreach (var progress in _gateway.DownloadUpdateAsync(version, feed, cancellationToken).ConfigureAwait(true))
-        {
+            // Билет краткоживущий: повтор берет свежую ленту, часть файла остается у службы.
+            var (feed, missing) = await FeedAsync(_settings.Current.UpdateChannel, cancellationToken).ConfigureAwait(true);
             if (accountEpoch != _accountEpoch)
             {
                 return;
             }
 
-            (Received, Total) = (progress.Received, progress.Total);
-            Step = progress.Ready ? UpdateStep.Ready : progress.Failed ? UpdateStep.DownloadFailed : UpdateStep.Downloading;
-            Changed?.Invoke(this, EventArgs.Empty);
+            if (missing is not null)
+            {
+                if (missing == UpdateState.NoFeed)
+                {
+                    Offer = new UpdateOffer(UpdateState.NoFeed, _time.GetUtcNow());
+                    (Step, Received, Total, Target, CanResume) = (UpdateStep.None, 0, 0, null, false);
+                }
+                else
+                {
+                    Step = UpdateStep.DownloadFailed;
+                }
+
+                notifyOnExit = true;
+                return;
+            }
+
+            await foreach (var progress in _gateway.DownloadUpdateAsync(version, feed, cancellationToken).ConfigureAwait(true))
+            {
+                if (accountEpoch != _accountEpoch)
+                {
+                    return;
+                }
+
+                // При обрыве IPC служба не успевает передать счетчики: сохраняем уже видимый прогресс.
+                if (progress.Total > 0)
+                {
+                    (Received, Total) = (progress.Received, progress.Total);
+                }
+
+                CanResume = progress.Retryable;
+                Step = progress.Ready ? UpdateStep.Ready : progress.Failed ? UpdateStep.DownloadFailed : progress.Phase switch
+                {
+                    UpdateTransferPhase.Waiting => UpdateStep.Waiting,
+                    UpdateTransferPhase.Verifying => UpdateStep.Verifying,
+                    _ => UpdateStep.Downloading,
+                };
+                Changed?.Invoke(this, EventArgs.Empty);
+            }
+        }
+        catch (Exception)
+        {
+            if (accountEpoch == _accountEpoch)
+            {
+                CanResume = true;
+                Step = UpdateStep.DownloadFailed;
+                notifyOnExit = true;
+            }
+        }
+        finally
+        {
+            if (accountEpoch == _accountEpoch && IsTransferring)
+            {
+                // Поток кончился без итога, в том числе при остановке службы.
+                CanResume = true;
+                Step = UpdateStep.DownloadFailed;
+                notifyOnExit = true;
+            }
+
+            if (notifyOnExit)
+            {
+                Changed?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    /// <summary>Восстановить только начатое пользователем задание; сайт и загрузка здесь не запускаются.</summary>
+    public Task RestoreAsync(CancellationToken cancellationToken = default)
+    {
+        if (_restoration is { IsCompleted: false })
+        {
+            return _restoration;
         }
 
-        // Поток кончился без итога — служба пропала посреди загрузки.
-        if (Step == UpdateStep.Downloading)
+        _restoration = RestoreCoreAsync(cancellationToken);
+        return _restoration;
+    }
+
+    private async Task RestoreCoreAsync(CancellationToken cancellationToken)
+    {
+        if (_disposed || Target is not null || IsTransferring || Step == UpdateStep.Installing
+            || (_feeds.IsRequired && !_feeds.IsSignedIn))
         {
-            Step = UpdateStep.DownloadFailed;
+            return;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        var accountEpoch = _accountEpoch;
+        try
+        {
+            var pending = await _gateway.RestoreUpdateAsync(linked.Token).ConfigureAwait(true);
+            if (pending is null || accountEpoch != _accountEpoch || Target is not null || _disposed
+                || pending.Offer is not { State: UpdateState.Available, Installable: true, Version: { } version })
+            {
+                return;
+            }
+
+            if (!SemVer.IsValid(version) || pending.Progress.Total <= 0
+                || pending.Progress.Received < 0 || pending.Progress.Received > pending.Progress.Total
+                || (_currentVersion is not null && SemVer.Compare(version, _currentVersion) <= 0 && pending.Offer.Rollback != version))
+            {
+                return;
+            }
+
+            Offer = pending.Offer;
+            Target = version;
+            (Received, Total) = (pending.Progress.Received, pending.Progress.Total);
+            CanResume = !pending.Progress.Ready;
+            Step = pending.Progress.Ready ? UpdateStep.Ready : UpdateStep.DownloadFailed;
             Changed?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception)
+        {
+            // Старая или недоступная служба не мешает открыть окно; следующая проверка попробует снова.
         }
     }
 
@@ -302,22 +428,34 @@ public sealed class UpdateWatcher : IDisposable
     /// </summary>
     public async Task InstallAsync(CancellationToken cancellationToken = default)
     {
-        if (Step is not (UpdateStep.Ready or UpdateStep.InstallFailed) || Target is not { } version)
+        if (_disposed || Step is not (UpdateStep.Ready or UpdateStep.InstallFailed) || Target is not { } version)
         {
             return;
         }
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         Step = UpdateStep.Installing;
         Changed?.Invoke(this, EventArgs.Empty);
-        if (await _gateway.InstallUpdateAsync(version, cancellationToken).ConfigureAwait(true) is not { } installer)
+        try
         {
-            Step = UpdateStep.InstallFailed;
-            Changed?.Invoke(this, EventArgs.Empty);
-            return;
-        }
+            if (await _gateway.InstallUpdateAsync(version, linked.Token).ConfigureAwait(true) is not { } installer)
+            {
+                Step = UpdateStep.InstallFailed;
+                return;
+            }
 
-        _relauncher.RelaunchAfter(installer);
-        RestartRequested?.Invoke(this, EventArgs.Empty);
+            _relauncher.RelaunchAfter(installer);
+            RestartRequested?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception)
+        {
+            // Не удалось назначить новый запуск или пропала служба: окно остается доступным для повтора.
+            Step = UpdateStep.InstallFailed;
+        }
+        finally
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     /// <summary>
@@ -348,16 +486,18 @@ public sealed class UpdateWatcher : IDisposable
         if (_feeds.IsRequired && !_feeds.IsSignedIn)
         {
             _accountEpoch++;
+            _restoration = null;
             Offer = new UpdateOffer(UpdateState.NoFeed, _time.GetUtcNow());
             if (Step != UpdateStep.Installing)
             {
-                (Step, Received, Total, Target) = (UpdateStep.None, 0, 0, null);
+                (Step, Received, Total, Target, CanResume) = (UpdateStep.None, 0, 0, null, false);
             }
 
             Changed?.Invoke(this, EventArgs.Empty);
             return;
         }
 
+        _ = RestoreAsync();
         if (WaitsForSignIn)
         {
             Post(() => WaitsForSignIn);

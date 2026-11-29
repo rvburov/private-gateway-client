@@ -166,14 +166,36 @@ public static partial class ContractMapping
     public static V1.UpdateDownload ToContract(this PrivateGateway.Client.Core.Updates.UpdateProgress progress)
     {
         ArgumentNullException.ThrowIfNull(progress);
-        return new V1.UpdateDownload { Received = progress.Received, Total = progress.Total, Ready = progress.Ready, Error = progress.Error ?? string.Empty };
+        return new V1.UpdateDownload
+        {
+            Received = progress.Received, Total = progress.Total, Ready = progress.Ready, Error = progress.Error ?? string.Empty,
+            Phase = progress.Phase.ToContract(), Retryable = progress.Retryable,
+        };
     }
 
     public static PrivateGateway.Client.Core.Updates.UpdateProgress ToCore(this V1.UpdateDownload download)
     {
         ArgumentNullException.ThrowIfNull(download);
-        return new(download.Received, download.Total, download.Ready, download.Error.Length > 0 ? download.Error : null);
+        return new(download.Received, download.Total, download.Ready, download.Error.Length > 0 ? download.Error : null)
+        {
+            Phase = download.Phase.ToCore(), Retryable = download.Retryable,
+        };
     }
+
+    public static V1.UpdateTransferPhase ToContract(this PrivateGateway.Client.Core.Updates.UpdateTransferPhase phase) => phase switch
+    {
+        PrivateGateway.Client.Core.Updates.UpdateTransferPhase.Downloading => V1.UpdateTransferPhase.Downloading,
+        PrivateGateway.Client.Core.Updates.UpdateTransferPhase.Waiting => V1.UpdateTransferPhase.Waiting,
+        PrivateGateway.Client.Core.Updates.UpdateTransferPhase.Verifying => V1.UpdateTransferPhase.Verifying,
+        _ => throw new ArgumentOutOfRangeException(nameof(phase), phase, null),
+    };
+
+    public static PrivateGateway.Client.Core.Updates.UpdateTransferPhase ToCore(this V1.UpdateTransferPhase phase) => phase switch
+    {
+        V1.UpdateTransferPhase.Waiting => PrivateGateway.Client.Core.Updates.UpdateTransferPhase.Waiting,
+        V1.UpdateTransferPhase.Verifying => PrivateGateway.Client.Core.Updates.UpdateTransferPhase.Verifying,
+        _ => PrivateGateway.Client.Core.Updates.UpdateTransferPhase.Downloading,
+    };
 
     /// <summary>Что служба говорит о себе — для «О программе» и сверки версий с окном.</summary>
     public static PrivateGateway.Client.Core.ServiceDetails ToCore(this V1.ServiceInfo info)

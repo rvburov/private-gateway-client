@@ -194,6 +194,9 @@ public sealed partial class AboutPageViewModel : ObservableObject
     public string UpdatesTitle => !ShowUpdateFlow ? Loc.Instance["about.updates.title"] : _updates.Step switch
     {
         UpdateStep.Downloading => Loc.Instance.Format("about.update.loading", _updates.Target ?? _updates.Offer!.Version),
+        UpdateStep.Waiting => Loc.Instance["about.update.waiting"],
+        UpdateStep.Verifying => Loc.Instance["about.update.verifying"],
+        UpdateStep.DownloadFailed when _updates.CanResume => Loc.Instance["about.update.paused.title"],
         UpdateStep.Ready or UpdateStep.Installing when IsRollingBack => Loc.Instance.Format("about.rollback.ready", _updates.Target),
         UpdateStep.Ready or UpdateStep.Installing => Loc.Instance["about.update.ready"],
         _ => Loc.Instance.Format("about.update.available", _updates.Offer!.Version),
@@ -203,6 +206,9 @@ public sealed partial class AboutPageViewModel : ObservableObject
     public string UpdateBadge => _updates.Step switch
     {
         UpdateStep.Downloading => Loc.Instance["about.update.badge.loading"],
+        UpdateStep.Waiting => Loc.Instance["about.update.badge.waiting"],
+        UpdateStep.Verifying => Loc.Instance["about.update.badge.verifying"],
+        UpdateStep.DownloadFailed when _updates.CanResume => Loc.Instance["about.update.badge.paused"],
         UpdateStep.Ready or UpdateStep.Installing => Loc.Instance["about.update.badge.ready"],
         _ => Loc.Instance["about.update.new"],
     };
@@ -210,7 +216,8 @@ public sealed partial class AboutPageViewModel : ObservableObject
     public bool IsUpdateReady => _updates.Step is UpdateStep.Ready or UpdateStep.Installing;
 
     /// <summary>Полоса загрузки: во время загрузки и когда все скачано.</summary>
-    public bool ShowUpdateProgress => ShowUpdateFlow && _updates.Step is UpdateStep.Downloading or UpdateStep.Ready or UpdateStep.Installing;
+    public bool ShowUpdateProgress => ShowUpdateFlow && (_updates.Step is UpdateStep.Downloading or UpdateStep.Waiting or UpdateStep.Verifying
+        or UpdateStep.Ready or UpdateStep.Installing || (_updates.CanResume && _updates.Total > 0));
 
     /// <summary>Доля скачанного, 0–1.</summary>
     public double UpdateFraction => IsUpdateReady ? 1 : _updates.Total > 0 ? Math.Clamp((double)_updates.Received / _updates.Total, 0, 1) : 0;
@@ -219,11 +226,16 @@ public sealed partial class AboutPageViewModel : ObservableObject
     /// Под полосой: «18,4 из 28,7 МБ · VPN продолжает работать» (доска 15); готово — когда ставится и что с защитой: с блоком при
     /// обрыве трафик мимо VPN не уйдет, пока служба меняется, без него — на это время защиты нет.
     /// </summary>
-    public string UpdateProgressText => IsUpdateReady
-        ? Loc.Instance[_settings.Current.KillSwitch ? "about.update.ready.text" : "about.update.ready.unprotected"]
-        : Loc.Instance.Format(_gateway.Status is
+    public string UpdateProgressText => _updates.Step switch
+    {
+        UpdateStep.Ready or UpdateStep.Installing => Loc.Instance[_settings.Current.KillSwitch ? "about.update.ready.text" : "about.update.ready.unprotected"],
+        UpdateStep.Waiting => Loc.Instance.Format("about.update.progress.plain", Tenths(_updates.Received), Loc.Instance.Format("about.update.mb", Tenths(_updates.Total)))
+            + " · " + Loc.Instance["about.update.waiting.text"],
+        UpdateStep.Verifying => Loc.Instance["about.update.verifying.text"],
+        _ => Loc.Instance.Format(_gateway.Status is
         { State: ConnectionState.Connected, Mode: ConnectionMode.Vpn, IsPaused: false, NetworkUnavailable: false, HasExitIpLeak: false }
-            ? "about.update.progress" : "about.update.progress.plain", Tenths(_updates.Received), Loc.Instance.Format("about.update.mb", Tenths(_updates.Total)));
+            ? "about.update.progress" : "about.update.progress.plain", Tenths(_updates.Received), Loc.Instance.Format("about.update.mb", Tenths(_updates.Total))),
+    };
 
     /// <summary>
     /// Главная кнопка карточки: служба ставит сама (или откатывает) — «Обновить сейчас» и дальше по шагам;
@@ -232,13 +244,16 @@ public sealed partial class AboutPageViewModel : ObservableObject
     public string UpdateAction => !IsRollingBack && _updates.Offer?.Installable != true ? Loc.Instance["about.update.open"] : _updates.Step switch
     {
         UpdateStep.Downloading => Loc.Instance["about.update.loading.button"],
+        UpdateStep.Waiting => Loc.Instance["about.update.waiting.button"],
+        UpdateStep.Verifying => Loc.Instance["about.update.verifying.button"],
         UpdateStep.Ready => Loc.Instance["about.update.restart"],
         UpdateStep.Installing => Loc.Instance["about.update.installing"],
+        UpdateStep.DownloadFailed when _updates.CanResume => Loc.Instance["about.update.resume"],
         UpdateStep.DownloadFailed or UpdateStep.InstallFailed => Loc.Instance["about.update.retry"],
         _ => Loc.Instance["about.update.now"],
     };
 
-    public bool CanUpdateAction => _updates.Step is not (UpdateStep.Downloading or UpdateStep.Installing);
+    public bool CanUpdateAction => _updates.Step is not (UpdateStep.Downloading or UpdateStep.Waiting or UpdateStep.Verifying or UpdateStep.Installing);
 
     /// <summary>«Позже» и «Подпись проверена» — пока обновление не начато.</summary>
     public bool IsUpdateIdle => IsUpdateAvailable && _updates.Step is UpdateStep.None;
@@ -258,6 +273,7 @@ public sealed partial class AboutPageViewModel : ObservableObject
     /// <summary>Не скачалось или не поставилось — строкой под главным.</summary>
     public string? UpdateError => _updates.Step switch
     {
+        UpdateStep.DownloadFailed when _updates.CanResume => Loc.Instance["about.update.paused"],
         UpdateStep.DownloadFailed => Loc.Instance["about.update.downloadFailed"],
         UpdateStep.InstallFailed => Loc.Instance["about.update.installFailed"],
         _ => null,

@@ -77,6 +77,9 @@ service GatewayService {
   // (UpdateOffer.rollback) — те же DownloadUpdate и InstallUpdate с ее номером.
   rpc InstallUpdate(InstallUpdateRequest) returns (InstallUpdateReply);
 
+  // Только ранее начатая пользователем загрузка: подписанный манифест и сохраненные байты, без сети.
+  rpc RestoreUpdate(RestoreUpdateRequest) returns (PendingUpdateReply);
+
   // Сетевой инспектор: адаптеры, адреса, шлюзы, DNS, DHCP и маршруты машины — только читает, ничего не меняет.
   rpc InspectNetwork(InspectNetworkRequest) returns (NetworkSnapshot);
 
@@ -808,6 +811,21 @@ message UpdateDownload {
   // Последнее сообщение: файл скачан и сверен (ready) или отказ (error — для журнала окна).
   bool ready = 3;
   string error = 4;
+  UpdateTransferPhase phase = 5;
+  bool retryable = 6;
+}
+
+enum UpdateTransferPhase {
+  UPDATE_TRANSFER_PHASE_DOWNLOADING = 0;
+  UPDATE_TRANSFER_PHASE_WAITING = 1;
+  UPDATE_TRANSFER_PHASE_VERIFYING = 2;
+}
+
+message RestoreUpdateRequest {}
+
+message PendingUpdateReply {
+  UpdateOffer offer = 1;
+  UpdateDownload progress = 2;
 }
 
 message InstallUpdateRequest {

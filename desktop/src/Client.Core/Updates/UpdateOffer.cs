@@ -39,4 +39,21 @@ public sealed record UpdateOffer(UpdateState State, DateTimeOffset Checked, stri
 public sealed record UpdateProgress(long Received, long Total, bool Ready = false, string? Error = null)
 {
     public bool Failed => Error is not null;
+
+    /// <summary>Передача, ожидание следующей попытки или проверка полностью полученного файла.</summary>
+    public UpdateTransferPhase Phase { get; init; }
+
+    /// <summary>Скачанная часть сохранена, можно продолжить со свежим билетом.</summary>
+    public bool Retryable { get; init; }
 }
+
+/// <summary>Этап передачи файла. Нулевое значение совместимо с прежней службой.</summary>
+public enum UpdateTransferPhase
+{
+    Downloading,
+    Waiting,
+    Verifying,
+}
+
+/// <summary>Ранее начатая пользователем загрузка, восстановленная службой из подписанного манифеста и локального файла.</summary>
+public sealed record PendingUpdate(UpdateOffer Offer, UpdateProgress Progress);

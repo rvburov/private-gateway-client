@@ -1,7 +1,12 @@
-name: Нативное окно macOS
+name: Нативные проверки Apple
 
 on:
   workflow_dispatch:
+    inputs:
+      ios_update_regressions:
+        description: Проверить отмену и поздние ответы iOS с узкими мутантами вместо окна macOS
+        type: boolean
+        default: false
   push:
     paths:
       - desktop/src/Client.UI/Services/MacDisplay*.cs
@@ -13,11 +18,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-macos-${{ github.ref }}
+  # Ручная диагностика iOS не отменяет обычную проверку окна того же коммита.
+  group: native-macos-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.ios_update_regressions && 'ios-update' || 'window' }}
   cancel-in-progress: true
 
 jobs:
   native:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.ios_update_regressions != true }}
     name: AppKit, Metal и проверка регрессий
     runs-on: macos-latest
     timeout-minutes: 15
@@ -37,3 +44,80 @@ jobs:
           dotnet-version: 10.0.402
       - name: Настоящее окно и возврат ошибок владения, разделителей и масштаба
         run: scripts/tests/macos-tray-smoke.sh
+
+  ios-update-core:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_update_regressions == true }}
+    name: iOS — отмена ручной серии и записи истории
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Точный исходник и Swift
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          swift --version
+      - name: Исходный вариант, четыре мутанта и восстановленный вариант
+        run: python3 scripts/tests/ios-update-mutations.py --root "$GITHUB_WORKSPACE" --expected-source "$SOURCE_SHA" --suite core
+      - name: Отчеты узких регрессий общего модуля
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-update-core-${{ github.run_attempt }}
+          path: |
+            artifacts/ios-update-mutations/*.json
+            artifacts/ios-update-mutations/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  ios-update-app:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.ios_update_regressions == true }}
+    name: iOS — отмена и поздние ответы живого пинга
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Точный исходник и Xcode
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          xcodebuild -version
+      - id: libxray
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Frameworks
+          key: libxray-ios-${{ hashFiles('android/libxray.version', 'scripts/get-libxray-ios.sh', 'scripts/patch-libxray.py', 'scripts/native/libxray_warm_*.go') }}
+      - if: steps.libxray.outputs.cache-hit != 'true'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Ядро libXray (gomobile)
+        if: steps.libxray.outputs.cache-hit != 'true'
+        run: scripts/get-libxray-ios.sh
+      - if: steps.libxray.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ios/Frameworks
+          key: ${{ steps.libxray.outputs.cache-primary-key }}
+      - name: Исходный вариант, три мутанта и восстановленный вариант на симуляторе
+        run: python3 scripts/tests/ios-update-mutations.py --root "$GITHUB_WORKSPACE" --expected-source "$SOURCE_SHA" --suite app
+      - name: Отчеты узких регрессий приложения
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-update-app-${{ github.run_attempt }}
+          path: |
+            artifacts/ios-update-mutations/*.json
+            artifacts/ios-update-mutations/*.log
+            artifacts/ios-update-mutations/*.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

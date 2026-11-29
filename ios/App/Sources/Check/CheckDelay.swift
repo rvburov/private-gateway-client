@@ -32,7 +32,7 @@ enum DelayLook {
     static func rows(_ delay: DelayBreakdown?, _ texts: PgTexts) -> [DelayRow] {
         [
             DelayRow(title: texts.diagDelayToServer, text: texts.diagDelayToServerText, value: ms(delay?.toServer, texts)),
-            DelayRow(title: texts.diagDelayThrough, text: texts.diagDelayThroughText, value: ms(delay?.through, texts)),
+            DelayRow(title: texts.diagDelayThrough, text: texts.text(key: "diag.delay.through.mobile.text") ?? texts.diagDelayThroughText, value: ms(delay?.through, texts)),
             DelayRow(title: texts.diagDelayFresh, text: texts.diagDelayFreshText, value: ms(delay?.fresh, texts)),
         ]
     }
@@ -94,6 +94,7 @@ enum DelayProbe {
     static let timeout: TimeInterval = 5
 
     static func throughServer() async -> Int? {
+        guard !Task.isCancelled else { return nil }
         let session = session()
         defer { session.invalidateAndCancel() }
         guard await timed(session) != nil else {
@@ -102,6 +103,7 @@ enum DelayProbe {
 
         var samples: [Int] = []
         for _ in 0..<ServerDelay.samples {
+            guard !Task.isCancelled else { return nil }
             if let ms = await timed(session) {
                 samples.append(ms)
             }
@@ -113,6 +115,7 @@ enum DelayProbe {
     static func newConnection() async -> Int? {
         var samples: [Int] = []
         for _ in 0..<ServerDelay.samples {
+            guard !Task.isCancelled else { return nil }
             let session = session()
             if let ms = await timed(session) {
                 samples.append(ms)
@@ -138,7 +141,7 @@ enum DelayProbe {
 
     /// Миллисекунды до ответа (любой ответ HTTP — связь есть); нет ответа — nil.
     private static func timed(_ session: URLSession) async -> Int? {
-        guard let url = URL(string: PingBatch.target) else {
+        guard !Task.isCancelled, let url = URL(string: PingBatch.target) else {
             return nil
         }
 

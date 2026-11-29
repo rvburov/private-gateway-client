@@ -31,7 +31,7 @@ object DelayRows {
         val delay = shown(ui, check)
         return listOf(
             DelayRow(R.string.diag_delay_toServer, R.string.diag_delay_toServer_text, delay?.toServerMs),
-            DelayRow(R.string.diag_delay_through, R.string.diag_delay_through_text, delay?.throughServerMs),
+            DelayRow(R.string.diag_delay_through, R.string.diag_delay_through_mobile_text, delay?.throughServerMs),
             DelayRow(R.string.diag_delay_fresh, R.string.diag_delay_fresh_text, delay?.newConnectionMs),
         )
     }

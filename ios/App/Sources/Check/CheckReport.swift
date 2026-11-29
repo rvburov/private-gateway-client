@@ -172,6 +172,8 @@ struct CheckReportInput {
     var about = AboutInfo()
     /// Состояние словом — подпись под щитом.
     var state = ""
+    /// Реальная Date начала текущего состояния; неизвестна — ошибки остаются общим разделом.
+    var stateStartedAt: Date?
     /// Реальный IP этой сети: в отчет он не попадает даже меткой.
     var real: [String] = []
     var now = Date()
@@ -212,11 +214,10 @@ enum CheckReport {
 
         lines += ["", texts.diagReportDnsTitle]
         lines += dns(input.settings, texts)
-        // Ошибки и предупреждения всего журнала — отдельно, с повторами: при подробном журнале ядра ошибка первой попытки
-        // теряется среди обычных событий (как у десктопа).
-        let problems = ReportParts.problems(input.journal)
-        if !problems.isEmpty {
-            lines += ["", texts.diagReportProblems]
+        let history = ReportParts.problemHistory(input.journal, since: input.stateStartedAt, now: input.now)
+        func appendProblems(_ problems: [ReportParts.Problem], title: String) {
+            guard !problems.isEmpty else { return }
+            lines += ["", title]
             lines += problems.map { problem in
                 let first = problem.first.time.map { stamp($0, "HH:mm:ss", timeZone) } ?? ""
                 let last = problem.last.time.map { stamp($0, "HH:mm:ss", timeZone) } ?? ""
@@ -224,6 +225,8 @@ enum CheckReport {
                 return "  \(first) \(problem.first.level.rawValue)  \(problem.message)\(repeats)"
             }
         }
+        appendProblems(history.current, title: history.split ? texts.diagReportCurrentProblems : texts.diagReportProblems)
+        appendProblems(history.previous, title: texts.diagReportPreviousProblems)
 
         lines += ["", texts.diagReportJournal]
         lines += input.journal.reversed().map { entry in

@@ -397,6 +397,11 @@ public sealed class GatewayHost : IGatewayClient, IDisposable
         }
     }
 
+    public async Task<PendingUpdate?> RestoreUpdateAsync(CancellationToken cancellationToken = default) =>
+        await EnsureAsync(launch: false, cancellationToken).ConfigureAwait(false) is { } service
+            ? await service.RestoreUpdateAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+
     /// <summary>Скачивает и ставит обновление только найденная служба — та, что его нашла.</summary>
     public IAsyncEnumerable<UpdateProgress> DownloadUpdateAsync(string version, byte[]? siteFeed, CancellationToken cancellationToken = default) =>
         Current?.DownloadUpdateAsync(version, siteFeed, cancellationToken) ?? AsyncEnumerable.Empty<UpdateProgress>();

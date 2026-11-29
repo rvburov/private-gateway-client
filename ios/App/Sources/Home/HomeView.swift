@@ -40,7 +40,7 @@ struct HomeView: View {
                     onResume: onResume
                 )
                 WebIpCard(texts: texts, home: home, facts: facts, onAdd: onAdd, onServers: onServers, onSelect: onSelect, onRefresh: onRefresh)
-                SpeedCard(texts: texts, look: SpeedLook.of(home.status.state, home: home, speed: facts.speed, texts), onPing: onCheck)
+                SpeedCard(texts: texts, look: SpeedLook.of(home.status.state, home: home, speed: facts.speed, texts, activePing: facts.activePing), onPing: onCheck)
                 }
             }
             .padding(.horizontal, PgSpace.windowSideMobile)

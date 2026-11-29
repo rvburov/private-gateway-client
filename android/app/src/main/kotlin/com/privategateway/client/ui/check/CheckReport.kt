@@ -2,6 +2,7 @@ package com.privategateway.client.ui.check
 
 import android.content.Context
 import android.os.Build
+import androidx.annotation.StringRes
 import com.privategateway.client.BuildConfig
 import com.privategateway.client.R
 import com.privategateway.client.core.inspect.PhoneNetwork
@@ -44,6 +45,7 @@ object CheckReport {
         tunnel: TunnelSettings,
         language: String,
         now: Long = System.currentTimeMillis(),
+        stateStartedAt: Long? = null,
     ): String {
         val time = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss xxx", Locale.ROOT).format(Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()))
         val lines = mutableListOf(
@@ -88,16 +90,25 @@ object CheckReport {
         lines += ""
         lines += context.getString(R.string.diag_report_dns_title)
         lines += dns(context, tunnel)
-        // Ошибки и предупреждения всего журнала — отдельно, с повторами: при подробном журнале ядра ошибка первой попытки
-        // теряется среди обычных событий (как у десктопа).
-        val problems = problems(check.journal)
-        if (problems.isNotEmpty()) {
-            lines += ""
-            lines += context.getString(R.string.diag_report_problems)
-            for (problem in problems) {
-                val repeats = if (problem.count > 1) "  " + context.getString(R.string.diag_report_repeated, problem.count.toString(), JournalText.time(problem.last.at)) else ""
-                lines += "  " + JournalText.line(problem.first) + repeats
+        // Сначала граница реального времени, потом группировка: одно предупреждение до подключения и после него
+        // не должно превращаться в одну текущую ошибку. Без достоверной границы остается общий журнал.
+        fun appendProblems(entries: List<JournalEntry>, @StringRes title: Int) {
+            val problems = problems(entries)
+            if (problems.isNotEmpty()) {
+                lines += ""
+                lines += context.getString(title)
+                for (problem in problems) {
+                    val repeats = if (problem.count > 1) "  " + context.getString(R.string.diag_report_repeated, problem.count.toString(), JournalText.time(problem.last.at)) else ""
+                    lines += "  " + JournalText.line(problem.first) + repeats
+                }
             }
+        }
+        val boundary = stateStartedAt?.takeIf { it > 0 && it <= now && check.journal.none { entry -> entry.at > now } }
+        if (boundary == null) {
+            appendProblems(check.journal, R.string.diag_report_problems)
+        } else {
+            appendProblems(check.journal.filter { it.at >= boundary }, R.string.diag_report_currentProblems)
+            appendProblems(check.journal.filter { it.at < boundary }, R.string.diag_report_previousProblems)
         }
 
         lines += ""

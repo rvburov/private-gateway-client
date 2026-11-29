@@ -72,7 +72,7 @@ class ApkDownloadTest {
     private fun siteError(code: String) = """{"error":{"code":"$code"}}""".toByteArray()
 
     private fun fetch(url: String = "$base/files/t1", bytes: ByteArray = apk, size: Long = bytes.size.toLong(), sha256: String = sha, steps: MutableList<Pair<Long, Long>>? = null) =
-        ApkDownload(timeoutMs = 5_000).fetch(url, target, sha256, size) { received, total -> steps?.add(received to total) }
+        ApkDownload(timeoutMs = 5_000, pause = {}).fetch(url, target, sha256, size) { received, total -> steps?.add(received to total) }
 
     @Test
     fun `file matching the manifest is kept and progress goes to the end`() {
@@ -97,6 +97,7 @@ class ApkDownloadTest {
                 exchange.responseBody.use { it.write(apk, 0, split) }
             } else {
                 assertEquals("bytes=$split-", exchange.requestHeaders.getFirst("Range"))
+                assertEquals("\"$sha\"", exchange.requestHeaders.getFirst("If-Range"))
                 exchange.responseHeaders.add("Content-Range", "bytes $split-${apk.size - 1}/${apk.size}")
                 exchange.sendResponseHeaders(206, (apk.size - split).toLong())
                 exchange.responseBody.use { it.write(apk, split, apk.size - split) }
@@ -118,6 +119,93 @@ class ApkDownloadTest {
         assertEquals(DownloadResult.Done, fetch())
         assertEquals(2, requests)
         assertContentEquals(apk, target.readBytes())
+    }
+
+    @Test
+    fun `exhausted retries retain the signed file identity for a fresh process and ticket`() {
+        val split = apk.size / 3
+        val delays = mutableListOf<Long>()
+        var requests = 0
+        server.createContext("/files/t1") { exchange ->
+            requests++
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { it.write(apk, 0, split) }
+        }
+        val waiting = mutableListOf<Long>()
+        val first = ApkDownload(timeoutMs = 5_000, pause = { delays += it })
+        val failed = first.fetch("$base/files/t1", target, sha, apk.size.toLong(), waiting = { _, received, _ -> waiting += received })
+        assertEquals(DownloadResult.Failed("short", retryable = true), failed)
+        assertEquals(6, requests)
+        assertEquals(listOf(5_000L, 15_000L, 30_000L, 60_000L, 60_000L), delays)
+        assertEquals(List(5) { split.toLong() }, waiting)
+        server.createContext("/files/fresh") { exchange ->
+            assertEquals("bytes=$split-", exchange.requestHeaders.getFirst("Range"))
+            exchange.responseHeaders.add("Content-Range", "bytes $split-${apk.size - 1}/${apk.size}")
+            exchange.sendResponseHeaders(206, (apk.size - split).toLong())
+            exchange.responseBody.use { it.write(apk, split, apk.size - split) }
+        }
+        val next = ApkDownload(timeoutMs = 5_000, pause = {})
+        assertEquals(DownloadResult.Done, next.fetch("$base/files/fresh", target, sha, apk.size.toLong()))
+        assertContentEquals(apk, target.readBytes())
+    }
+
+    @Test
+    fun `a changed manifest never appends the old partial file`() {
+        serve("/files/short", apk.copyOf(100), length = null)
+        assertTrue(fetch("$base/files/short") is DownloadResult.Failed)
+        val other = apk.reversedArray()
+        server.createContext("/files/new") { exchange ->
+            assertEquals(null, exchange.requestHeaders.getFirst("Range"))
+            exchange.sendResponseHeaders(200, other.size.toLong())
+            exchange.responseBody.use { it.write(other) }
+        }
+        assertEquals(DownloadResult.Done, fetch("$base/files/new", bytes = other, sha256 = sha256(other)))
+        assertContentEquals(other, target.readBytes())
+    }
+
+    @Test
+    fun `a fully verified file is reusable offline but a changed cache is not trusted`() {
+        serve("/files/t1", apk)
+        assertEquals(DownloadResult.Done, fetch())
+        var verified = 0
+        val offline = ApkDownload(openConnection = { error("проверенный файл не требует сети") })
+        assertEquals(DownloadResult.Done, offline.fetch("$base/files/t1", target, sha, apk.size.toLong(), verifying = { verified++ }))
+        assertEquals(1, verified)
+        target.writeBytes(apk.copyOf().also { it[0] = (it[0] + 1).toByte() })
+        assertEquals(DownloadResult.Done, fetch())
+        assertContentEquals(apk, target.readBytes())
+        assertEquals(listOf("/files/t1", "/files/t1"), hits.toList())
+    }
+
+    @Test
+    fun `interrupted backoff retains progress and does not continue requests`() {
+        serve("/files/t1", apk.copyOf(100), length = null)
+        try {
+            val interrupted = ApkDownload(timeoutMs = 5_000, pause = { throw InterruptedException() })
+            assertEquals(DownloadResult.Failed("cancelled", retryable = true), interrupted.fetch("$base/files/t1", target, sha, apk.size.toLong()))
+            assertEquals(1, hits.size)
+            assertEquals(100L, target.length())
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    @Test
+    fun `local storage failures do not pretend that the network disappeared`() {
+        server.createContext("/files/t1") { exchange ->
+            hits += exchange.requestURI.path
+            target.parentFile.listFiles().orEmpty().forEach { it.delete() }
+            assertTrue(target.parentFile.delete())
+            target.parentFile.writeText("not a directory")
+            exchange.sendResponseHeaders(200, apk.size.toLong())
+            runCatching { exchange.responseBody.use { it.write(apk) } }
+        }
+        val pauses = mutableListOf<Long>()
+        val download = ApkDownload(timeoutMs = 5_000, pause = { pauses += it })
+        assertEquals(DownloadResult.Failed("storage FileNotFoundException"), download.fetch("$base/files/t1", target, sha, apk.size.toLong()))
+        assertEquals(1, hits.size)
+        assertTrue(pauses.isEmpty(), "сбой диска не ожидает восстановления сети")
     }
 
     @Test
@@ -166,8 +254,8 @@ class ApkDownloadTest {
     @Test
     fun `a short answer is a failed download, not a bad file`() {
         serve("/files/t1", apk.copyOf(apk.size - 100), length = null)
-        assertEquals(DownloadResult.Failed("short"), fetch())
-        assertFalse(target.exists())
+        assertEquals(DownloadResult.Failed("short", retryable = true), fetch())
+        assertEquals(apk.size - 100L, target.length(), "после ограниченных повторов часть сохранена")
     }
 
     @Test

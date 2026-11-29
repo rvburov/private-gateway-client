@@ -598,6 +598,24 @@ public sealed class ServiceGatewayClient : IGatewayClient, IDisposable
         }
     }
 
+    public async Task<PendingUpdate?> RestoreUpdateAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var reply = await _client.RestoreUpdateAsync(new V1.RestoreUpdateRequest(), cancellationToken: cancellationToken).ConfigureAwait(false);
+            return reply.Offer is not null && reply.Progress is not null
+                ? new PendingUpdate(reply.Offer.ToCore(), reply.Progress.ToCore()) : null;
+        }
+        catch (RpcException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     public async IAsyncEnumerable<UpdateProgress> DownloadUpdateAsync(string version, byte[]? siteFeed,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -615,9 +633,26 @@ public sealed class ServiceGatewayClient : IGatewayClient, IDisposable
 
                 progress = stream.Current.ToCore();
             }
-            catch (RpcException e) when (e.StatusCode != StatusCode.Cancelled)
+            catch (RpcException e)
             {
-                progress = new UpdateProgress(0, 0, Error: e.Status.Detail);
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    NoteDiagnosticFailure("DownloadUpdate", e, update: true);
+                }
+
+                progress = new UpdateProgress(0, 0, Error: e.StatusCode == StatusCode.Cancelled ? "связь со службой прервана" : e.Status.Detail)
+                {
+                    Retryable = true,
+                };
+            }
+            catch (OperationCanceledException e)
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    NoteDiagnosticFailure("DownloadUpdate", e, update: true);
+                }
+
+                progress = new UpdateProgress(0, 0, Error: "загрузка отменена") { Retryable = true };
             }
 
             yield return progress;
@@ -639,8 +674,13 @@ public sealed class ServiceGatewayClient : IGatewayClient, IDisposable
             var reply = await _client.InstallUpdateAsync(new V1.InstallUpdateRequest { Version = version }, cancellationToken: cancellationToken).ConfigureAwait(false);
             return reply.InstallerPid > 0 ? reply.InstallerPid : null;
         }
-        catch (RpcException)
+        catch (RpcException e)
         {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                NoteDiagnosticFailure("InstallUpdate", e, update: true);
+            }
+
             return null;
         }
     }
@@ -772,11 +812,11 @@ public sealed class ServiceGatewayClient : IGatewayClient, IDisposable
         .Select(check => new DiagnosticResult(check, CheckState.Warning, reason))], _time.GetUtcNow());
 
     // Содержимое исключения RPC может включать адреса или ключи. В экспорт попадают только операция и код/тип.
-    private void NoteDiagnosticFailure(string operation, Exception error)
+    private void NoteDiagnosticFailure(string operation, Exception error, bool update = false)
     {
         var detail = error is RpcException rpc ? $"RPC {rpc.StatusCode}"
             : $"{error.GetType().Name}, HResult=0x{error.HResult:X8}";
-        var message = $"Проверка {operation}: {detail}";
+        var message = $"{(update ? "Обновление" : "Проверка")} {operation}: {detail}";
         JournalEntry entry;
         lock (_gate)
         {

@@ -10,10 +10,12 @@ import com.privategateway.client.core.inspect.PhoneNetworkKind
 import com.privategateway.client.core.settings.DnsChoice
 import com.privategateway.client.core.settings.TunnelSettings
 import com.privategateway.client.core.text.SecretMasker
+import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.core.vpn.TunnelStatus
 import com.privategateway.client.inspect.CheckUi
 import com.privategateway.client.inspect.PhoneHints
 import com.privategateway.client.ui.check.CheckReport
+import com.privategateway.client.ui.check.DelayRows
 import com.privategateway.client.ui.check.JournalText
 import com.privategateway.client.ui.check.ReportAnonymizer
 import com.privategateway.client.vpn.JournalEntry
@@ -115,6 +117,72 @@ class CheckReportTest {
     fun `file name has the date and time`() {
         val name = CheckReport.fileName(System.currentTimeMillis())
         assertTrue(Regex("""private-gateway-report-\d{8}-\d{4}\.txt""").matches(name), name)
+    }
+
+    @Test
+    fun `report separates history before grouping equal warnings across the state boundary`() {
+        val epoch = 1_700_000_000_000L
+        val journal = TunnelJournal()
+        journal.add(JournalLevel.Warning, "same warning", at = epoch + 1_000)
+        journal.add(JournalLevel.Warning, "same warning", at = epoch + 2_000)
+        journal.add(JournalLevel.Info, "connected", at = epoch + 3_000)
+        journal.add(JournalLevel.Warning, "same warning", at = epoch + 4_000)
+        journal.add(JournalLevel.Error, "current failure", at = epoch + 5_000)
+        val report = CheckReport.build(context, MainUi(status = TunnelStatus(TunnelState.Connected, since = 42)),
+            CheckUi(journal = journal.entries.value), emptyList(), null, TunnelSettings(), "en",
+            now = epoch + 10_000, stateStartedAt = epoch + 4_000)
+        val currentTitle = context.getString(R.string.diag_report_currentProblems)
+        val previousTitle = context.getString(R.string.diag_report_previousProblems)
+        val current = report.substringAfter(currentTitle).substringBefore(previousTitle)
+        val previous = report.substringAfter(previousTitle).substringBefore(context.getString(R.string.diag_report_journal))
+        assertTrue(currentTitle in report && previousTitle in report, report)
+        assertTrue("current failure" in current, report)
+        assertFalse("current failure" in previous, report)
+        assertTrue(JournalText.time(epoch + 4_000) in current, "точная граница входит в текущее состояние")
+        assertFalse(JournalText.time(epoch + 1_000) in current, report)
+        assertTrue(context.getString(R.string.diag_report_repeated, "2", JournalText.time(epoch + 2_000)) in previous, report)
+        assertFalse(context.getString(R.string.diag_report_repeated, "3", JournalText.time(epoch + 4_000)) in report, "история не смешивается с текущими ошибками")
+    }
+
+    @Test
+    fun `only earlier warnings stay in history instead of being presented as a current failure`() {
+        val journal = TunnelJournal()
+        journal.add(JournalLevel.Error, "old download failure", at = 1_000)
+        val report = CheckReport.build(context, MainUi(), CheckUi(journal = journal.entries.value), emptyList(), null, TunnelSettings(), "en",
+            now = 10_000, stateStartedAt = 5_000)
+        assertTrue(context.getString(R.string.diag_report_previousProblems) in report, report)
+        assertFalse(context.getString(R.string.diag_report_currentProblems) in report, report)
+    }
+
+    @Test
+    fun `unknown or future baseline keeps all problems without an invented partition`() {
+        val journal = TunnelJournal()
+        journal.warning("retained warning")
+        for (boundary in listOf(null, 0L, -1L, 10_001L)) {
+            val report = CheckReport.build(context, MainUi(), CheckUi(journal = journal.entries.value), emptyList(), null, TunnelSettings(), "en",
+                now = 10_000, stateStartedAt = boundary)
+            assertTrue(context.getString(R.string.diag_report_problems) in report, report)
+            assertFalse(context.getString(R.string.diag_report_previousProblems) in report, report)
+            assertFalse(context.getString(R.string.diag_report_currentProblems) in report, report)
+        }
+    }
+
+    @Test
+    fun `mobile through-server text describes the measurement without promising a matching home value`() {
+        assertEquals(R.string.diag_delay_through_mobile_text, DelayRows.of(MainUi(), CheckUi())[1].text)
+    }
+
+    @Test
+    fun `a future journal timestamp keeps the report unpartitioned without hiding any warning`() {
+        val journal = TunnelJournal()
+        journal.add(JournalLevel.Warning, "earlier warning", at = 1_000)
+        journal.add(JournalLevel.Error, "future warning", at = 20_000)
+        val report = CheckReport.build(context, MainUi(), CheckUi(journal = journal.entries.value), emptyList(), null, TunnelSettings(), "en",
+            now = 10_000, stateStartedAt = 5_000)
+        assertTrue(context.getString(R.string.diag_report_problems) in report, report)
+        assertFalse(context.getString(R.string.diag_report_previousProblems) in report, report)
+        assertFalse(context.getString(R.string.diag_report_currentProblems) in report, report)
+        assertTrue("earlier warning" in report && "future warning" in report, report)
     }
 
     @Test

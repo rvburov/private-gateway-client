@@ -14,6 +14,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.privategateway.client.account.UpdatesFeedSource
 import com.privategateway.client.core.account.UpdatesFeed
+import com.privategateway.client.core.updates.ApkDownload
 import com.privategateway.client.data.SettingsRepository
 import com.privategateway.client.data.UpdateInstallation
 import com.privategateway.client.vpn.TunnelJournal
@@ -135,6 +136,7 @@ class AppUpdatesTest {
 
     @Before
     fun create() {
+        File(context.noBackupFilesDir, "updates").deleteRecursively()
         store = PreferenceDataStoreFactory.create(scope = scope) { folder.root.resolve("settings.preferences_pb") }
         settings = SettingsRepository(store)
         server.createContext("/api/app/updates/files/") { exchange ->
@@ -174,6 +176,8 @@ class AppUpdatesTest {
         it.keys = { listOf(pem) }
         it.files = files
         it.canInstall = { allowed }
+        it.download = ApkDownload(timeoutMs = 5_000, pause = {})
+        it.retryPause = {}
         instances += it
     }
 
@@ -194,7 +198,7 @@ class AppUpdatesTest {
 
     private fun <T> wait(block: suspend () -> T): T = waitForAsync(block)
 
-    private val cached: File get() = File(context.cacheDir, "updates/update.apk")
+    private val cached: File get() = File(context.noBackupFilesDir, "updates/update.apk")
 
     @Test
     fun `background check finds a new version when due and says so, and nothing newer is silent`() {
@@ -236,7 +240,7 @@ class AppUpdatesTest {
         assertEquals(apk.size.toLong(), view.total)
         assertContentEquals(apk, installer.committed.single())
         assertEquals(2, site.channels.size, "перед загрузкой — свежая лента: билет живет 30 минут")
-        assertFalse(cached.exists(), "APK уже в сессии Android — копии в cacheDir не остается")
+        assertContentEquals(apk, cached.readBytes(), "APK сохранен до подтвержденного успеха Android")
         assertFalse(journal.entries.value.any { "ticket-" in it.message }, "билетов в журнале нет")
 
         // Android просит подтверждения — его откроет окно, когда оно на экране.
@@ -249,7 +253,7 @@ class AppUpdatesTest {
 
         // Отказ в окне Android — не ошибка: обновление снова предлагается.
         wait { updates.installStatus(session, PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
-        assertEquals(InstallStep.None, updates.state.value.step)
+        assertEquals(InstallStep.Ready, updates.state.value.step)
         assertEquals(UpdateStatus.Available, updates.state.value.status)
     }
 
@@ -264,6 +268,177 @@ class AppUpdatesTest {
         assertEquals(emptyList(), installer.committed.toList())
         assertFalse(cached.exists())
         assertTrue(journal.entries.value.any { "file does not match the manifest: sha256" in it.message })
+    }
+
+    @Test
+    fun `network failure retains partial progress and a fresh process resumes only on request`() {
+        val split = apk.size / 3
+        var interrupted = true
+        val ranges = CopyOnWriteArrayList<String>()
+        server.removeContext("/api/app/updates/files/")
+        server.createContext("/api/app/updates/files/") { exchange ->
+            downloads.incrementAndGet()
+            if (interrupted) {
+                exchange.sendResponseHeaders(200, 0)
+                exchange.responseBody.use { it.write(apk, 0, split) }
+            } else {
+                ranges += exchange.requestHeaders.getFirst("Range").orEmpty()
+                exchange.responseHeaders.add("Content-Range", "bytes $split-${apk.size - 1}/${apk.size}")
+                exchange.sendResponseHeaders(206, (apk.size - split).toLong())
+                exchange.responseBody.use { it.write(apk, split, apk.size - split) }
+            }
+        }
+        site.answer = { feed() }
+        val first = updates()
+        val pauses = mutableListOf<Long>()
+        first.download = ApkDownload(timeoutMs = 5_000, pause = {
+            pauses += it
+            assertEquals(InstallStep.Waiting, first.state.value.step)
+            assertEquals(split.toLong(), first.state.value.received)
+        })
+        wait { first.check()!!.join() }
+        wait { first.install()!!.join() }
+        assertEquals(InstallStep.Failed, first.state.value.step)
+        assertEquals(6, downloads.get())
+        assertEquals(listOf(5_000L, 15_000L, 30_000L, 60_000L, 60_000L), pauses)
+        assertEquals(split.toLong(), cached.length())
+        assertEquals(emptyList(), installer.committed.toList())
+        first.close()
+
+        val again = updates()
+        val checks = site.channels.size
+        wait { again.windowShown().join() }
+        assertEquals(InstallStep.Failed, again.state.value.step)
+        assertEquals(split.toLong(), again.state.value.received)
+        assertEquals(checks, site.channels.size, "восстановление не начинает загрузку само")
+        assertEquals(6, downloads.get())
+        interrupted = false
+        wait { again.install()!!.join() }
+        assertEquals(InstallStep.Installing, again.state.value.step)
+        assertEquals(listOf("bytes=$split-"), ranges.toList())
+        assertContentEquals(apk, installer.committed.single())
+    }
+
+    @Test
+    fun `verified apk survives an installer refusal and is restored offline for explicit installation`() {
+        site.answer = { feed() }
+        installer.failure = IOException("test refusal")
+        val first = updates()
+        wait { first.check()!!.join() }
+        wait { first.install()!!.join() }
+        assertEquals(InstallStep.Failed, first.state.value.step)
+        assertContentEquals(apk, cached.readBytes())
+        assertEquals(emptyList(), installer.committed.toList())
+        first.close()
+        site.answer = { UpdatesFeed.Unreachable }
+        val again = updates()
+        val checks = site.channels.size
+        wait { again.windowShown().join() }
+        assertEquals(InstallStep.Ready, again.state.value.step)
+        assertEquals(checks, site.channels.size)
+        assertEquals(1, downloads.get())
+        assertEquals(emptyList(), installer.committed.toList(), "восстановление готовности не устанавливает APK")
+        wait { again.check()!!.join() }
+        assertEquals(InstallStep.Ready, again.state.value.step, "недоступная лента не отменяет готовность проверенного APK")
+        assertEquals(UpdateStatus.Available, again.state.value.status)
+        assertEquals(1, downloads.get())
+        site.answer = { UpdatesFeed.Revoked }
+        wait { again.check()!!.join() }
+        assertEquals(UpdateStatus.SignedOut, again.state.value.status, "отзыв входа не маскируется готовым пакетом")
+        assertEquals(InstallStep.None, again.state.value.step)
+        site.answer = { feed() }
+        wait { again.check()!!.join() }
+        assertEquals(InstallStep.Ready, again.state.value.step)
+        val afterChecks = site.channels.size
+        site.answer = { UpdatesFeed.Unreachable }
+        installer.failure = null
+        wait { again.install()!!.join() }
+        assertEquals(InstallStep.Installing, again.state.value.step)
+        assertContentEquals(apk, installer.committed.single())
+        assertEquals(afterChecks, site.channels.size, "готовый подписанный пакет ставится без сети")
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun `a modified cached apk is rejected during cold restoration`() {
+        site.answer = { feed() }
+        installer.failure = IOException("test refusal")
+        val first = updates()
+        wait { first.check()!!.join() }
+        wait { first.install()!!.join() }
+        first.close()
+        cached.writeBytes(apk.copyOf().also { it[0] = (it[0] + 1).toByte() })
+        val again = updates()
+        wait { again.windowShown().join() }
+        assertEquals(InstallStep.BadFile, again.state.value.step)
+        assertFalse(cached.exists())
+        assertEquals(emptyList(), installer.committed.toList())
+    }
+
+    @Test
+    fun `a remembered rollout stop cannot restore a formerly verified apk`() {
+        site.answer = { feed(revision = 1) }
+        installer.failure = IOException("test refusal")
+        val first = updates()
+        wait { first.check()!!.join() }
+        wait { first.install()!!.join() }
+        assertTrue(cached.exists())
+        site.answer = { feed(rollout = 0, revision = 2) }
+        wait { first.check()!!.join() }
+        assertEquals(UpdateStatus.UpToDate, first.state.value.status)
+        first.close()
+        site.answer = { UpdatesFeed.Unreachable }
+        val again = updates()
+        wait { again.windowShown().join() }
+        assertEquals(UpdateStatus.UpToDate, again.state.value.status)
+        assertEquals(InstallStep.None, again.state.value.step)
+        assertEquals(emptyList(), installer.committed.toList())
+    }
+
+    @Test
+    fun `android system failure keeps the verified apk until a confirmed successful retry`() {
+        site.answer = { feed() }
+        val first = updates()
+        wait { first.check()!!.join() }
+        wait { first.install()!!.join() }
+        val id = installer.sessions.single()
+        wait { first.installStatus(id, PackageInstaller.STATUS_FAILURE_STORAGE, null, "storage").join() }
+        assertEquals(InstallStep.Failed, first.state.value.step)
+        assertContentEquals(apk, cached.readBytes())
+        assertEquals(apk.size.toLong(), first.state.value.received)
+        first.close()
+        site.answer = { UpdatesFeed.Unreachable }
+        val again = updates()
+        val checks = site.channels.size
+        wait { again.windowShown().join() }
+        assertEquals(InstallStep.Ready, again.state.value.step)
+        wait { again.install()!!.join() }
+        assertEquals(1, downloads.get())
+        assertEquals(checks, site.channels.size)
+        assertEquals(2, installer.committed.size)
+        val retried = installer.sessions.last()
+        wait { again.installStatus(retried, PackageInstaller.STATUS_SUCCESS, null, null).join() }
+        assertEquals(UpdateStatus.UpToDate, again.state.value.status)
+        assertFalse(cached.exists(), "подтвержденный успех очищает сохраненный пакет")
+        assertFalse(File(cached.parentFile, "pending.properties").exists())
+    }
+
+    @Test
+    fun `invalid signed or malformed manifests are not retried as missing connectivity`() {
+        site.answer = { feed() }
+        val updates = updates()
+        wait { updates.check()!!.join() }
+        val invalid = (feed() as UpdatesFeed.Ok).json.replace(Regex("\"signature\":\"[^\"]+\""), "\"signature\":\"invalid\"")
+        val pauses = mutableListOf<Long>()
+        updates.retryPause = { pauses += it }
+        for (body in listOf(invalid, "{}")) {
+            site.answer = { UpdatesFeed.Ok(body) }
+            wait { updates.install()!!.join() }
+            assertEquals(InstallStep.Failed, updates.state.value.step)
+        }
+        assertEquals(3, site.channels.size)
+        assertTrue(pauses.isEmpty())
+        assertEquals(0, downloads.get())
     }
 
     @Test
@@ -383,27 +558,32 @@ class AppUpdatesTest {
     }
 
     @Test
-    fun `tickets expiring twice in a row fail without a third try`() {
+    fun `expired tickets cannot exceed six file attempts`() {
         site.answer = { feed() }
         val updates = updates()
         wait { updates.check()!!.join() }
-        expired += listOf("ticket-2", "ticket-3")
+        expired += (2..7).map { "ticket-$it" }
         wait { updates.install()!!.join() }
         assertEquals(InstallStep.Failed, updates.state.value.step)
-        assertEquals(2, downloads.get())
+        assertEquals(6, downloads.get())
         assertEquals(emptyList(), installer.committed.toList())
     }
 
     @Test
-    fun `android refusing the session is a failure and the file does not stay`() {
+    fun `android refusing the session retains a verified file for an offline retry`() {
         site.answer = { feed() }
         installer.failure = IOException("нет места")
         val updates = updates()
         wait { updates.check()!!.join() }
         wait { updates.install()!!.join() }
         assertEquals(InstallStep.Failed, updates.state.value.step)
-        assertFalse(cached.exists())
+        assertContentEquals(apk, cached.readBytes())
         assertTrue(journal.entries.value.any { "update install  failed IOException" in it.message })
+        installer.failure = null
+        site.answer = { UpdatesFeed.Unreachable }
+        wait { updates.install()!!.join() }
+        assertEquals(InstallStep.Installing, updates.state.value.step)
+        assertEquals(1, downloads.get(), "отказ установщика не требует повторной загрузки")
     }
 
     @Test
@@ -437,6 +617,8 @@ class AppUpdatesTest {
         wait { updates.install()!!.join() }
         val old = installer.sessions.single()
         wait { updates.installStatus(old, PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
+        // Проверяем именно новую загрузку: при сохраненном полном APK повтор штатно прошел бы без сети.
+        assertTrue(cached.delete())
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         site.answer = {
@@ -483,7 +665,7 @@ class AppUpdatesTest {
         wait { again.installStatus(id, PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
         assertNull(wait { settings.updateInstallation.first() })
         assertNull(again.prompts.value)
-        assertEquals(InstallStep.None, again.state.value.step)
+        assertEquals(InstallStep.Ready, again.state.value.step)
     }
 
     @Test
@@ -538,7 +720,7 @@ class AppUpdatesTest {
     }
 
     @Test
-    fun `a missing session is an interrupted install unless the target is already installed`() {
+    fun `a missing session restores the saved package until the target is already installed`() {
         site.answer = { feed() }
         val first = updates()
         wait { first.install()!!.join() }
@@ -546,16 +728,25 @@ class AppUpdatesTest {
         installer.active.clear()
         val again = updates()
         wait { again.windowShown().join() }
-        assertEquals(InstallStep.Failed, again.state.value.step)
+        assertEquals(InstallStep.Ready, again.state.value.step)
         assertEquals("0.3.0", again.state.value.version)
         assertNull(wait { settings.updateInstallation.first() })
 
-        wait { settings.setUpdateInstallation(UpdateInstallation(987, "0.3.0")) }
         again.close()
         val upgraded = updates().also { it.installed = "0.3.0" }
         wait { upgraded.windowShown().join() }
         assertEquals(UpdateStatus.UpToDate, upgraded.state.value.status)
         assertEquals(InstallStep.None, upgraded.state.value.step)
+        assertNull(wait { settings.updateInstallation.first() })
+        assertFalse(cached.exists(), "уже установленная версия очищает пакет даже без сессии Android")
+        assertFalse(File(cached.parentFile, "pending.properties").exists())
+
+        wait { settings.setUpdateInstallation(UpdateInstallation(987, "0.3.0")) }
+        upgraded.close()
+        val recognized = updates().also { it.installed = "0.3.0" }
+        wait { recognized.windowShown().join() }
+        assertEquals(UpdateStatus.UpToDate, recognized.state.value.status)
+        assertEquals(InstallStep.None, recognized.state.value.step)
         assertNull(wait { settings.updateInstallation.first() })
     }
 

@@ -90,7 +90,7 @@ class UpdateCheckTest {
                 "0.3.0", ticket, sha, 31457280, "https://private-gateway.duckdns.org/downloads",
                 listOf("Обновления с сайта", "Установка из приложения"),
             ),
-            result,
+            (result as UpdateResult.Available).copy(proof = null),
         )
         assertFalse(ticket in result.toString(), "билета нет в toString")
         assertEquals("https://private-gateway.duckdns.org/api/app/updates/files/", UpdateCheck.FILES)
@@ -100,6 +100,41 @@ class UpdateCheckTest {
     fun `same or older version is up to date`() {
         assertEquals(UpdateResult.UpToDate, check("0.3.0", feed(release("0.3.0"), release("0.2.1"))))
         assertEquals(UpdateResult.UpToDate, check("0.3.0", feed()))
+    }
+
+    @Test
+    fun `saved signed proof restores offline without retaining its ticket`() = runTest {
+        val found = check("0.2.1", feed(release("0.3.0"))) as UpdateResult.Available
+        val proof = found.proof!!
+        val policies = mutableListOf<UpdatePolicy>()
+        val restored = UpdateCheck.restore("0.2.1", listOf(pem), proof, remember = { policies += it; true })!!
+        assertEquals(found.version, restored.version)
+        assertEquals(found.sha256, restored.sha256)
+        assertEquals(found.size, restored.size)
+        assertEquals("", restored.url, "билет не сохраняется и не восстанавливается")
+        assertEquals(1, policies.size)
+        assertNull(UpdateCheck.restore("0.3.0", listOf(pem), proof))
+        assertNull(UpdateCheck.restore("0.2.1", listOf(pem), proof.copy(version = "0.9.0")))
+        assertNull(UpdateCheck.restore("0.2.1", listOf(pem(keyPair())), proof))
+        assertNull(UpdateCheck.restore("0.2.1", listOf(pem), proof.copy(manifest = Base64.getEncoder().encodeToString(manifest("0.9.0")))))
+        assertNull(UpdateCheck.restore("0.2.1", listOf(pem), proof, remember = { false }), "история ревизий обязательна и без сети")
+    }
+
+    @Test
+    fun `offline proof cannot undo a remembered signed stop`() = runTest {
+        var latest: UpdatePolicy? = null
+        suspend fun remember(policy: UpdatePolicy): Boolean {
+            val old = latest
+            if (old != null && (policy.revision < old.revision || policy.revision == old.revision && policy.sha256 != old.sha256)) return false
+            latest = policy
+            return true
+        }
+        val first = UpdateCheck.check("0.2.1", listOf(pem), { UpdatesFeed.Ok(feed(release("0.3.0", manifest("0.3.0", rollout = 100, revision = 1)))) }, remember = ::remember) as UpdateResult.Available
+        val savedProof = first.proof!!
+        assertTrue(UpdateCheck.restore("0.2.1", listOf(pem), savedProof, ::remember) != null)
+        val stopped = UpdateCheck.check("0.2.1", listOf(pem), { UpdatesFeed.Ok(feed(release("0.3.0", manifest("0.3.0", rollout = 0, revision = 2)))) }, remember = ::remember)
+        assertEquals(UpdateResult.UpToDate, stopped)
+        assertNull(UpdateCheck.restore("0.2.1", listOf(pem), savedProof, ::remember))
     }
 
     @Test

@@ -57,7 +57,7 @@ public actor LatencyMeter {
     public func measure(
         results: @Sendable ([String: Latency]) async -> Void, chunk: @Sendable () async -> Void = {}
     ) async -> MeasureResult {
-        guard let started = await path() else {
+        guard !Task.isCancelled, let started = await path() else {
             return .busy
         }
 
@@ -78,21 +78,24 @@ public actor LatencyMeter {
         // Медленный профиль получает срок из настроек подключения, но одна порция не занимает больше 30 секунд.
         let timeout = min(30, max(PingBatch.timeoutSeconds, app.connection.connectTimeout))
         let plan = PingBatch.plan(targets, app.core(), timeoutSeconds: timeout)
+        guard !Task.isCancelled, await path() == started else { return .busy }
         try? await servers.setLatency(plan.unsupported)
+        guard !Task.isCancelled, await path() == started else { return .busy }
         await results(plan.unsupported)
         for part in plan.chunks {
-            guard await path() == started else {
+            guard !Task.isCancelled, await path() == started else {
                 return .busy
             }
 
             let response = await ping(part.request)
             // Сеть или профиль сменились во время порции: результат уже относится к прежнему пути.
-            guard await path() == started else {
+            guard !Task.isCancelled, await path() == started else {
                 return .busy
             }
 
             let measured = part.results(response)
             try? await servers.setLatency(measured)
+            guard !Task.isCancelled, await path() == started else { return .busy }
             await results(measured)
             await chunk()
         }

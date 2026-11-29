@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.privategateway.client.R
 import com.privategateway.client.core.vpn.TunnelState
+import com.privategateway.client.core.vpn.TunnelStatus
 import com.privategateway.client.ui.Message
 import com.privategateway.client.vpn.DelayBreakdown
 import com.privategateway.client.vpn.JournalEntry
@@ -88,6 +89,9 @@ class CheckViewModel @Inject constructor(
     val messages: SharedFlow<Message> = notices.asSharedFlow()
 
     private var rerun = false
+
+    /** Граница текущего состояния для экспорта; неизвестную границу не выводим из таймера подключения. */
+    fun stateStartedAt(status: TunnelStatus): Long? = monitor.stateStartedAt(status)
 
     /** «Проверить» и открытие экрана: что мешает, затем задержка (если еще не меряется). */
     fun run() {

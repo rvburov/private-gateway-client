@@ -35,6 +35,7 @@ sealed interface UpdateResult {
         val size: Long,
         val notes: String?,
         val highlights: List<String>,
+        val proof: UpdateProof? = null,
     ) : UpdateResult {
         override fun toString(): String = "Available(version=$version, size=$size)"
     }
@@ -42,6 +43,9 @@ sealed interface UpdateResult {
     /** Лента не загрузилась или не читается. */
     data object Failed : UpdateResult
 }
+
+/** Подписанные данные готового пакета; ссылки-билета и токена аккаунта здесь нет. */
+data class UpdateProof(val version: String, val manifest: String, val signature: String)
 
 /** Уже проверенная подписью политика выпуска. Ревизия отделена от версии приложения и доли раскатки. */
 data class UpdatePolicy(val channel: String, val version: String, val revision: Long, val sha256: String) {
@@ -206,6 +210,25 @@ object UpdateCheck {
         return if (invalid) UpdateResult.Failed else UpdateResult.UpToDate
     }
 
+    /** Повторная проверка сохраненного пакета без сети; известные новые ревизии и остановка выпуска сохраняют силу. */
+    suspend fun restore(
+        installed: String,
+        keys: List<String>,
+        proof: UpdateProof,
+        remember: suspend (UpdatePolicy) -> Boolean = { true },
+    ): UpdateResult.Available? {
+        val current = SemVer.parse(installed) ?: return null
+        val version = SemVer.parse(proof.version) ?: return null
+        if (version <= current || !current.prerelease && version.prerelease || proof.signature.length > SIGNATURE_MAX_CHARS ||
+            proof.manifest.length > ((MANIFEST_MAX_BYTES + 2) / 3) * 4) return null
+        val verifiers = keys.mapNotNull(::publicKey)
+        if (verifiers.isEmpty()) return null
+        val release = Release(version, proof.version, decode(proof.manifest), proof.signature, emptyMap())
+        val trusted = trusted(release, verifiers) ?: return null
+        if (!remember(trusted.policy)) return null
+        return offer(trusted, FILES, bucket = null, requireLink = false)
+    }
+
     /** Выпуск из ленты: версия (и ее текст), точные байты манифеста, подпись и ссылки на файлы по видам. Еще не проверен. */
     internal class Release(val version: SemVer, val text: String, val manifest: ByteArray?, val signature: String?, val files: Map<String, String>)
 
@@ -268,7 +291,7 @@ object UpdateCheck {
     }
 
     /** Доверенный выпуск может не подходить: стоп/доля, нет APK или билета — это не ошибка подписи. */
-    private fun offer(trusted: Trusted, files: String, bucket: Int?): UpdateResult.Available? {
+    private fun offer(trusted: Trusted, files: String, bucket: Int?, requireLink: Boolean = true): UpdateResult.Available? {
         val release = trusted.release
         val manifest = trusted.manifest
         if (trusted.rollout == 0 || (bucket != null && bucket >= trusted.rollout)) {
@@ -279,13 +302,15 @@ object UpdateCheck {
         val apk = (manifest["assets"] as? Map<*, *>)?.get(APK) as? Map<*, *> ?: return null
         val sha256 = (apk["sha256"] as? String)?.takeIf { SHA256.matches(it) } ?: return null
         val size = (apk["size"] as? JsonTree.JsonNumber)?.text?.toLongOrNull()?.takeIf { it in 1..MAX_APK_BYTES } ?: return null
-        val url = release.files[APK]?.takeIf { it.startsWith(files) && TICKET.matches(it.substring(files.length)) } ?: return null
+        val url = release.files[APK]?.takeIf { it.startsWith(files) && TICKET.matches(it.substring(files.length)) }
+            ?: if (requireLink) return null else ""
         val notes = (manifest["notes"] as? String)?.takeIf(::https)
         val highlights = (manifest["highlights"] as? List<*>).orEmpty()
             .filterIsInstance<String>()
             .take(MAX_HIGHLIGHTS)
             .map { it.take(HIGHLIGHT_MAX_CHARS) }
-        return UpdateResult.Available(release.text, url, sha256, size, notes, highlights)
+        return UpdateResult.Available(release.text, url, sha256, size, notes, highlights,
+            UpdateProof(release.text, Base64.getEncoder().encodeToString(release.manifest), release.signature!!))
     }
 
     /** Подпись манифеста сходится хотя бы с одним ключом. */

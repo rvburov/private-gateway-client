@@ -9,13 +9,13 @@ using PrivateGateway.Client.Service.Updates;
 namespace PrivateGateway.Client.Tests.Network;
 
 /// <summary>
-/// Сервер уже отдал заголовки, но остановил тело: общий срок загрузки по-прежнему действует. Ленту служба не качает —
+/// Сервер уже отдал заголовки, но остановил тело: срок без новых данных действует. Ленту служба не качает —
 /// ее передает окно (срок ее запроса — у API сайта окна, AccountApiTests).
 /// </summary>
 public sealed class UpdateTransferTimeoutTests
 {
     [Fact]
-    public async Task Package_deadline_reports_failure_and_removes_the_partial_file()
+    public async Task No_progress_deadline_reports_failure_without_a_ready_file()
     {
         var time = new FakeTimeProvider();
         using var body = new StalledBody();
@@ -28,7 +28,7 @@ public sealed class UpdateTransferTimeoutTests
                 new Dictionary<string, UpdateAsset> { ["win-x64-msi"] = asset });
             var installer = new UpdateInstaller(http, folder,
                 new UpdateKind("win-x64-msi", (_, _) => throw new InvalidOperationException("установка не должна запускаться")),
-                new ServiceJournal(time), time);
+                new ServiceJournal(time), time, new UpdateTransferOptions { Attempts = 1 });
 
             var pending = CollectAsync(installer.DownloadAsync(manifest, new Uri("https://example.com/api/app/updates/files/t1"), TestContext.Current.CancellationToken));
             await body.Reading.Task.WaitAsync(TestContext.Current.CancellationToken);
@@ -37,8 +37,9 @@ public sealed class UpdateTransferTimeoutTests
 
             progress.ShouldNotBeEmpty();
             progress[^1].Error.ShouldNotBeNull();
+            progress[^1].Retryable.ShouldBeTrue();
             progress.ShouldNotContain(p => p.Ready);
-            Directory.GetFiles(folder).ShouldBeEmpty("незавершенный пакет после тайм-аута удален");
+            Directory.GetFiles(folder).ShouldBeEmpty("сервер не передал ни одного байта — сохранять нечего");
         }
         finally
         {

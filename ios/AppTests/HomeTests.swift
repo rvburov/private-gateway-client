@@ -446,13 +446,15 @@ final class HomeTests: XCTestCase {
         XCTAssertNil(TunnelCounters.read(address: "203.0.113.250"), "интерфейса с чужим адресом нет — счетчиков нет")
 
         let home = HomeState(status: TunnelStatus(state: .connected, serverId: "a"), servers: servers, selectedId: "a")
-        let shown = SpeedLook.of(.connected, home: home, speed: speed, texts)
-        XCTAssertEqual(shown, SpeedLook(ping: "48", down: "18,9", up: "4,0"), "пинг — замер через ядро, скорость — с запятой по-русски")
+        let shown = SpeedLook.of(.connected, home: home, speed: speed, texts, activePing: 23)
+        XCTAssertEqual(shown, SpeedLook(ping: "23", down: "18,9", up: "4,0"), "пинг — живой прогретый запрос, скорость — с запятой по-русски")
         XCTAssertEqual(SpeedLook.of(.connected, home: home, speed: speed, PgTexts(.english)).down, "18.9")
-        XCTAssertEqual(SpeedLook.of(.connected, home: home, speed: nil, texts), SpeedLook(ping: "48", down: "—", up: "—"),
+        XCTAssertEqual(SpeedLook.of(.connected, home: home, speed: nil, texts, activePing: 23), SpeedLook(ping: "23", down: "—", up: "—"),
                        "счетчиков нет — не рисуем выдуманных чисел")
+        XCTAssertEqual(SpeedLook.of(.connected, home: home, speed: speed, texts).ping, "—",
+                       "сохраненное число списка не подменяет отсутствующий живой замер")
         for state in TunnelState.allCases where state != .connected {
-            XCTAssertEqual(SpeedLook.of(state, home: home, speed: speed, texts), SpeedLook(ping: "—", down: "—", up: "—"), "\(state)")
+            XCTAssertEqual(SpeedLook.of(state, home: home, speed: speed, texts, activePing: 23), SpeedLook(ping: "—", down: "—", up: "—"), "\(state)")
         }
     }
 

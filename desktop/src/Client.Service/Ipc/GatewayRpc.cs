@@ -155,18 +155,39 @@ public sealed class GatewayRpc(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(responseStream);
         var cancellation = context?.CancellationToken ?? default;
-        if (Known(request.Version) is not { } manifest)
+        if (updates.Found?.Version != request.Version && updates.Rollback?.Version != request.Version && updates.Pending?.Version != request.Version)
         {
             await responseStream.WriteAsync(new V1.UpdateDownload { Error = "сначала проверьте обновления: служба не находила " + request.Version }, cancellation)
                 .ConfigureAwait(false);
             return;
         }
 
-        var url = installer.Kind is { } kind ? updates.Link(manifest.Version, kind.Asset, request.SiteFeed.Span) : null;
-        await foreach (var progress in installer.DownloadAsync(manifest, url, cancellation).ConfigureAwait(false))
+        var url = installer.Kind is { } kind ? updates.Link(request.Version, kind.Asset, request.SiteFeed.Span) : null;
+        if (Known(request.Version) is not { } manifest)
+        {
+            await responseStream.WriteAsync(new V1.UpdateDownload { Error = "обновление не подтверждено свежей лентой — проверьте обновления" }, cancellation)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (!request.SiteFeed.IsEmpty && url is null)
+        {
+            await responseStream.WriteAsync(new V1.UpdateDownload { Error = "нет ссылки на разрешенный файл в ленте сайта — проверьте обновления" }, cancellation)
+                .ConfigureAwait(false);
+            return;
+        }
+        await foreach (var progress in installer.DownloadAsync(manifest, url,
+            () => updates.RememberDownload(manifest.Version, installer.StateFolder), cancellation).ConfigureAwait(false))
         {
             await responseStream.WriteAsync(progress.ToContract(), cancellation).ConfigureAwait(false);
         }
+    }
+
+    public override Task<V1.PendingUpdateReply> RestoreUpdate(V1.RestoreUpdateRequest request, ServerCallContext context)
+    {
+        var pending = updates.RestoreDownload(installer);
+        return Task.FromResult(pending is null ? new V1.PendingUpdateReply()
+            : new V1.PendingUpdateReply { Offer = pending.Offer.ToContract(), Progress = pending.Progress.ToContract() });
     }
 
     /// <summary>Поставить скачанное обновление (или откат) той версии, что служба нашла; ответ — номер процесса установщика.</summary>
@@ -190,10 +211,7 @@ public sealed class GatewayRpc(
     }
 
     // Найденное обновление или прежняя версия для отката — только то, что служба сама нашла и проверила.
-    private Core.Updates.UpdateManifest? Known(string version) =>
-        updates.Found is { } found && found.Version == version ? found
-        : updates.Rollback is { } rollback && rollback.Version == version ? rollback
-        : null;
+    private Core.Updates.UpdateManifest? Known(string version) => updates.Authorized(version);
 
     /// <summary>Защиту служба применит при следующем подключении: в режиме прокси менять на ходу нечего.</summary>
     public override Task<V1.ApplyProtectionReply> ApplyProtection(V1.ProtectionSettings request, ServerCallContext context) =>

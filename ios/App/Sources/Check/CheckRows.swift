@@ -63,6 +63,7 @@ struct CheckInput: Equatable {
     var running = false
     var localSiteFilter = false
     var sessionKey: String?
+    var stateStartedAt: Date?
 }
 
 /// Строки результатов (доска 7, Refresh и Detail десктопа): порядок — туннель, ядро, весь трафик, блок при обрыве, DNS, IPv6,

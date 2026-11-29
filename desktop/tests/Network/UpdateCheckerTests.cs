@@ -234,9 +234,10 @@ public sealed class UpdateCheckerTests : IDisposable
 
         failed[^1].Error.ShouldBe("сайт не отдал файл (403): ссылка на файл устарела — проверьте обновления еще раз");
         failed.ShouldNotContain(p => p.Ready);
-        service.Journal.Tail(5).ShouldContain(e => e.Message.StartsWith("Обновление 0.3.0 не скачалось: сайт не отдал файл (403)", StringComparison.Ordinal));
+        service.Journal.Tail(5).ShouldContain(e => e.Message.Contains("причина Http403", StringComparison.Ordinal));
         service.Journal.Tail(20).ShouldNotContain(e => e.Message.Contains("/api/app/updates/files/", StringComparison.Ordinal), "билет в журнал не попадает");
-        Directory.GetFiles(Path.Combine(_state, "updates")).ShouldBeEmpty("от неудачной загрузки ничего не остается");
+        Directory.GetFiles(Path.Combine(_state, "updates")).Select(Path.GetFileName).ShouldBe(["pending-update.json"],
+            "полученных байтов нет; сохраняется только подписанная задача без билета");
         (await client.InstallUpdateAsync("0.3.0", Ct)).ShouldBeNull("нескачанное не ставится");
 
         var fresh = Feed(Release("0.3.0", manifest, files: [("linux-x64-deb", _site.Ticket(package))]));
@@ -288,7 +289,8 @@ public sealed class UpdateCheckerTests : IDisposable
         (await Collect(client.DownloadUpdateAsync("0.3.0", forged, Ct)))[^1].Error.ShouldNotBeNull();
         service.Journal.Tail(5).ShouldContain(e => e.Message.StartsWith("Обновление 0.3.0 не скачать: в свежей ленте сайта выпуск не проверяется", StringComparison.Ordinal));
         _site.Requests.ShouldBe(requests, "остановленный или непроверенный выпуск служба не качает");
-        Directory.GetFiles(Path.Combine(_state, "updates")).ShouldBeEmpty();
+        var downloadFolder = Path.Combine(_state, "updates");
+        (Directory.Exists(downloadFolder) ? Directory.GetFiles(downloadFolder) : []).ShouldBeEmpty();
 
         var resumed = Feed(Release("0.3.0", ManifestWith("0.3.0", "linux-x64-deb", "private-gateway_0.3.0_amd64.deb", package, revision: 3),
             files: [("linux-x64-deb", _site.Ticket(package))]));
@@ -411,6 +413,111 @@ public sealed class UpdateCheckerTests : IDisposable
         new(IpcChannel.Create(service.Endpoint, system: false), ServiceKind.User, _ => null, () => AppSettings.Default, TimeProvider.System);
 
     // Служба со своей проверкой (лента с ключом теста, файлы — на «сайте») и установщиком .deb.
+    [Fact]
+    public async Task Verified_download_is_restored_after_service_restart_without_the_site_or_another_download()
+    {
+        var package = RandomNumberGenerator.GetBytes(20_000);
+        var raw = ManifestWith("0.3.0", "linux-x64-deb", "private-gateway_0.3.0_amd64.deb", package);
+        var feed = Feed(Release("0.3.0", raw, files: [("linux-x64-deb", _site.Ticket(package))]));
+        await using (var service = await StartAsync("0.2.0"))
+        {
+            using var client = Client(service);
+            await client.CheckForUpdateAsync(UpdateChannel.Stable, force: true, feed, Ct);
+            (await Collect(client.DownloadUpdateAsync("0.3.0", feed, Ct)))[^1].Ready.ShouldBeTrue();
+        }
+
+        var requests = _site.Requests;
+        await using var restoredService = await StartAsync("0.2.0", launch: (_, _) => 4242);
+        using var restoredClient = Client(restoredService);
+        var pending = await restoredClient.RestoreUpdateAsync(Ct);
+        pending.ShouldNotBeNull();
+        pending.Offer.Version.ShouldBe("0.3.0");
+        pending.Progress.Ready.ShouldBeTrue();
+        (await restoredClient.InstallUpdateAsync("0.3.0", Ct)).ShouldBe(4242);
+        _site.Requests.ShouldBe(requests, "восстановление и установка проверенного файла не обращаются к сайту");
+        var saved = File.ReadAllText(Path.Combine(_state, "updates", "pending-update.json"));
+        saved.ShouldNotContain("/api/app/updates/files/");
+        saved.ShouldNotContain("expires_at");
+    }
+
+    [Theory]
+    [InlineData("Signature")]
+    [InlineData("Manifest")]
+    [InlineData("SourceVersion")]
+    public void Tampered_saved_proof_or_another_installed_version_is_not_restored(string field)
+    {
+        var package = RandomNumberGenerator.GetBytes(20);
+        var raw = ManifestWith("0.3.0", "linux-x64-deb", "private-gateway_0.3.0_amd64.deb", package);
+        var checker = Checker("0.2.0", asset: "linux-x64-deb");
+        checker.Check(UpdateChannel.Stable, Feed(Release("0.3.0", raw, files: [("linux-x64-deb", _site.Ticket(package))])));
+        var folder = Path.Combine(_state, "updates");
+        checker.RememberDownload("0.3.0", folder);
+        var path = Path.Combine(folder, "pending-update.json");
+        var saved = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(path))!;
+        saved[field] = JsonSerializer.SerializeToElement(field == "SourceVersion" ? "0.1.0" : "AAAA");
+        File.WriteAllText(path, JsonSerializer.Serialize(saved));
+        using var installer = Installer(new UpdateKind("linux-x64-deb", (_, _) => 4242));
+        var restarted = Checker("0.2.0", asset: "linux-x64-deb");
+
+        restarted.RestoreDownload(installer).ShouldBeNull();
+        restarted.Authorized("0.3.0").ShouldBeNull();
+        _site.Requests.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Cancelled_rpc_download_is_a_reported_failure_instead_of_an_exception_from_the_window_command()
+    {
+        await using var service = await StartAsync("0.2.0");
+        using var client = Client(service);
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var progress = await Collect(client.DownloadUpdateAsync("0.3.0", null, cancelled.Token));
+
+        progress.ShouldNotBeEmpty();
+        progress[^1].Failed.ShouldBeTrue();
+        progress[^1].Retryable.ShouldBeTrue();
+        progress.ShouldNotContain(p => p.Ready);
+    }
+
+    [Fact]
+    public void Known_signed_stop_survives_restart_and_blocks_the_saved_ready_package()
+    {
+        var package = RandomNumberGenerator.GetBytes(20);
+        var raw = ManifestWith("0.3.0", "linux-x64-deb", "private-gateway_0.3.0_amd64.deb", package);
+        var checker = new UpdateChecker([_key.ExportSubjectPublicKeyInfoPem()], "0.2.0", 0, _time, _journal,
+            asset: "linux-x64-deb", files: Files, policies: new UpdatePolicyHistory(_state));
+        checker.Check(UpdateChannel.Stable, Feed(Release("0.3.0", raw, files: [("linux-x64-deb", _site.Ticket(package))])));
+        var folder = Path.Combine(_state, "updates");
+        checker.RememberDownload("0.3.0", folder);
+        File.WriteAllBytes(Path.Combine(folder, "private-gateway_0.3.0_amd64.deb"), package);
+        var stopped = ManifestWith("0.3.0", "linux-x64-deb", "private-gateway_0.3.0_amd64.deb", package, rollout: 0, revision: 2);
+        checker.Check(UpdateChannel.Stable, Feed(Release("0.3.0", stopped)));
+        using var installer = Installer(new UpdateKind("linux-x64-deb", (_, _) => 4242));
+        var restarted = new UpdateChecker([_key.ExportSubjectPublicKeyInfoPem()], "0.2.0", 0, _time, _journal,
+            asset: "linux-x64-deb", files: Files, policies: new UpdatePolicyHistory(_state));
+
+        restarted.RestoreDownload(installer).ShouldBeNull("подписанный стоп-кран нельзя обойти офлайн-кешем");
+        checker.Authorized("0.3.0").ShouldBeNull();
+    }
+
+    [Fact]
+    public void Restoring_an_altered_package_never_marks_it_ready()
+    {
+        var package = RandomNumberGenerator.GetBytes(20);
+        var raw = ManifestWith("0.3.0", "linux-x64-deb", "private-gateway_0.3.0_amd64.deb", package);
+        var checker = Checker("0.2.0", asset: "linux-x64-deb");
+        checker.Check(UpdateChannel.Stable, Feed(Release("0.3.0", raw, files: [("linux-x64-deb", _site.Ticket(package))])));
+        var folder = Path.Combine(_state, "updates");
+        checker.RememberDownload("0.3.0", folder);
+        package[0] ^= 1;
+        File.WriteAllBytes(Path.Combine(folder, "private-gateway_0.3.0_amd64.deb"), package);
+        using var installer = Installer(new UpdateKind("linux-x64-deb", (_, _) => throw new InvalidOperationException("подмененный файл не ставится")));
+
+        checker.RestoreDownload(installer)!.Progress.Ready.ShouldBeFalse();
+        Should.Throw<IOException>(() => installer.Install(UpdateManifest.Parse(raw)));
+    }
+
     private Task<RunningService> StartAsync(string current, VersionHistory? history = null, Func<string, string, int>? launch = null) =>
         RunningService.StartAsync(
             updates: journal => Checker(current, history, "linux-x64-deb", journal),

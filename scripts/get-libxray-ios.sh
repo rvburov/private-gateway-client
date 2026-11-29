@@ -20,6 +20,9 @@ trap 'rm -rf "$tmp"' EXIT
 git init -q "$tmp/src"
 git -C "$tmp/src" fetch -q --depth 1 https://github.com/XTLS/libXray "$commit"
 git -C "$tmp/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
+python3 "$root/scripts/patch-libxray.py" "$tmp/src"
+# Та же проверка, что в Android: и helper, и вызов через настоящий PingBatch.
+(cd "$tmp/src" && go test -p 2 -ldflags=-checklinkname=0 ./xray -run '^TestPrivateGateway' -count=1)
 
 # gomobile и gobind — той же версии, что в go.mod libXray, а не «последней»: сборка повторяется.
 mobile=$(awk '$1 == "golang.org/x/mobile" { print $2 }' "$tmp/src/go.mod")
@@ -38,5 +41,5 @@ rm -rf "$dest/LibXray.xcframework" "$dest/LibXray.version"
     -ldflags="-checklinkname=0 -s -w -buildid=" \
     -o "$dest/LibXray.xcframework" .
 )
-echo "$commit" > "$dest/LibXray.version"
+python3 "$root/scripts/patch-libxray.py" --identity > "$dest/LibXray.version"
 echo "libXray $commit → $dest/LibXray.xcframework"

@@ -1,6 +1,7 @@
 using PrivateGateway.Client.Contracts;
 using PrivateGateway.Client.Core.Servers;
 using PrivateGateway.Client.Core.Settings;
+using PrivateGateway.Client.Core.Updates;
 using CoreCheck = PrivateGateway.Client.Core.DiagnosticCheck;
 using CoreCheckState = PrivateGateway.Client.Core.CheckState;
 using CoreLevel = PrivateGateway.Client.Core.JournalLevel;
@@ -14,6 +15,23 @@ namespace PrivateGateway.Client.Tests.Unit;
 // Новое значение в перечислении ядра или контракта без строки в ContractMapping роняет эти тесты.
 public class ContractMappingTests
 {
+    [Fact]
+    public void Download_phases_and_saved_progress_round_trip_without_changing_legacy_fields()
+    {
+        foreach (var phase in Enum.GetValues<UpdateTransferPhase>())
+        {
+            var progress = new UpdateProgress(125, 300, Error: "передача прервана") { Phase = phase, Retryable = true };
+            progress.ToContract().ToCore().ShouldBe(progress);
+            phase.ToContract().ToCore().ShouldBe(phase);
+        }
+
+        var legacy = new V1.UpdateDownload { Received = 125, Total = 300 }.ToCore();
+        (legacy.Phase, legacy.Retryable).ShouldBe((UpdateTransferPhase.Downloading, false));
+        V1.UpdateDownload.Descriptor.FindFieldByName("phase").FieldNumber.ShouldBe(5);
+        V1.UpdateDownload.Descriptor.FindFieldByName("retryable").FieldNumber.ShouldBe(6);
+        ((V1.UpdateTransferPhase)99).ToCore().ShouldBe(UpdateTransferPhase.Downloading, "новый этап не ломает старое окно");
+    }
+
     [Fact]
     public void Every_state_round_trips()
     {

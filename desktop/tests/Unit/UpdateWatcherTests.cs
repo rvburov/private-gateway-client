@@ -435,6 +435,174 @@ public sealed class UpdateWatcherTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Waiting_and_verifying_keep_progress_until_a_verified_result()
+    {
+        _gateway.Offer = new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true };
+        await _watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+        _gateway.Progress =
+        [
+            new UpdateProgress(150, 300) { Phase = UpdateTransferPhase.Waiting, Retryable = true },
+            new UpdateProgress(300, 300) { Phase = UpdateTransferPhase.Verifying },
+            new UpdateProgress(300, 300, Ready: true),
+        ];
+        var seen = new List<(UpdateStep, long)>();
+        _watcher.Changed += (_, _) => seen.Add((_watcher.Step, _watcher.Received));
+
+        await _watcher.DownloadAsync(TestContext.Current.CancellationToken);
+
+        seen.ShouldContain((UpdateStep.Waiting, 150));
+        seen.ShouldContain((UpdateStep.Verifying, 300));
+        _watcher.Step.ShouldBe(UpdateStep.Ready);
+        _gateway.Installs.ShouldBeEmpty("получение файла не запускает установку");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Interrupted_stream_cannot_escape_the_command_or_erase_received_bytes(bool canceled)
+    {
+        _gateway.Offer = new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true };
+        await _watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+        _gateway.Progress = [new UpdateProgress(150, 300)];
+        _gateway.DownloadError = canceled ? new OperationCanceledException() : new IOException("связь со службой прервана");
+
+        await _watcher.DownloadAsync(TestContext.Current.CancellationToken);
+
+        (_watcher.Step, _watcher.Received, _watcher.Total, _watcher.CanResume).ShouldBe((UpdateStep.DownloadFailed, 150L, 300L, true));
+        _gateway.Installs.ShouldBeEmpty();
+        _relauncher.Pids.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Rpc_failure_without_counters_keeps_visible_progress()
+    {
+        _gateway.Offer = new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true };
+        await _watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+        _gateway.Progress = [new UpdateProgress(150, 300), new UpdateProgress(0, 0, Error: "служба остановлена") { Retryable = true }];
+
+        await _watcher.DownloadAsync(TestContext.Current.CancellationToken);
+
+        (_watcher.Received, _watcher.Total, _watcher.CanResume, _watcher.Step).ShouldBe((150L, 300L, true, UpdateStep.DownloadFailed));
+    }
+
+    [Fact]
+    public async Task Failed_feed_and_check_exceptions_finish_the_command_cleanly()
+    {
+        _feeds.Error = new IOException("сеть недоступна");
+        await _watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+        _watcher.IsChecking.ShouldBeFalse();
+        _watcher.Offer.ShouldNotBeNull().State.ShouldBe(UpdateState.Failed);
+        _gateway.Checks.ShouldBeEmpty();
+
+        _feeds.Error = null;
+        _gateway.Offer = new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true };
+        await _watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+        _feeds.Error = new OperationCanceledException();
+        await _watcher.DownloadAsync(TestContext.Current.CancellationToken);
+        _watcher.Step.ShouldBe(UpdateStep.DownloadFailed);
+        _gateway.Downloads.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Install_or_relaunch_exception_does_not_close_the_window(bool relaunch)
+    {
+        _gateway.Offer = new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true };
+        _gateway.Progress = [new UpdateProgress(300, 300, Ready: true)];
+        await _watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+        await _watcher.DownloadAsync(TestContext.Current.CancellationToken);
+        if (relaunch)
+        {
+            _relauncher.Error = new IOException("помощник не запущен");
+        }
+        else
+        {
+            _gateway.InstallError = new OperationCanceledException();
+        }
+
+        var restarts = 0;
+        _watcher.RestartRequested += (_, _) => restarts++;
+        await _watcher.InstallAsync(TestContext.Current.CancellationToken);
+
+        _watcher.Step.ShouldBe(UpdateStep.InstallFailed);
+        restarts.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Previously_requested_download_is_restored_without_site_access_or_installation(bool ready)
+    {
+        _settings.Update(s => s with { CheckUpdates = false });
+        _feeds.Feed = null;
+        _gateway.Pending = new PendingUpdate(new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true },
+            new UpdateProgress(ready ? 300 : 150, 300, Ready: ready));
+
+        await _watcher.RestoreAsync(TestContext.Current.CancellationToken);
+
+        (_watcher.Target, _watcher.Received, _watcher.Total, _watcher.CanResume).ShouldBe(("0.3.0", ready ? 300L : 150L, 300L, !ready));
+        _watcher.Step.ShouldBe(ready ? UpdateStep.Ready : UpdateStep.DownloadFailed);
+        _feeds.Asked.ShouldBeEmpty("восстановление локальное и не включает новые проверки");
+        _gateway.Downloads.ShouldBeEmpty();
+        _gateway.Installs.ShouldBeEmpty();
+        _relauncher.Pids.ShouldBeEmpty();
+
+        await _watcher.CheckAsync(force: true, TestContext.Current.CancellationToken);
+        _watcher.Step.ShouldBe(ready ? UpdateStep.Ready : UpdateStep.DownloadFailed, "недоступный сайт не стирает сохраненное задание");
+        _watcher.Offer.ShouldNotBeNull().State.ShouldBe(UpdateState.Available);
+    }
+
+    [Fact]
+    public void Start_restores_a_ready_package_even_when_notifications_are_disabled()
+    {
+        _settings.Update(s => s with { CheckUpdates = false });
+        _gateway.Pending = new PendingUpdate(new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true },
+            new UpdateProgress(300, 300, Ready: true));
+        _watcher.Start();
+
+        _watcher.Step.ShouldBe(UpdateStep.Ready);
+        _feeds.Asked.ShouldBeEmpty();
+        _gateway.Downloads.ShouldBeEmpty();
+        _gateway.Installs.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Late_restore_after_sign_out_cannot_restore_the_previous_account_card()
+    {
+        var gate = new TaskCompletionSource<PendingUpdate?>();
+        _watcher.Start();
+        _gateway.PendingTask = gate.Task;
+        var restore = _watcher.RestoreAsync(TestContext.Current.CancellationToken);
+        _feeds.SignedIn = false;
+        _feeds.Raise();
+        gate.SetResult(new PendingUpdate(new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0") { Installable = true },
+            new UpdateProgress(300, 300, Ready: true)));
+        await restore;
+
+        _watcher.Target.ShouldBeNull();
+        _watcher.Step.ShouldBe(UpdateStep.None);
+        _watcher.Offer.ShouldNotBeNull().State.ShouldBe(UpdateState.NoFeed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Restore_does_not_reoffer_an_installed_version_except_an_explicit_pending_rollback(bool rollback)
+    {
+        using var watcher = new UpdateWatcher(_gateway, _settings, _time, _relauncher, _feeds, currentVersion: "0.4.0");
+        _gateway.Pending = new PendingUpdate(new UpdateOffer(UpdateState.Available, _time.GetUtcNow(), "0.3.0")
+        {
+            Installable = true, Rollback = rollback ? "0.3.0" : null,
+        }, new UpdateProgress(300, 300, Ready: true));
+
+        await watcher.RestoreAsync(TestContext.Current.CancellationToken);
+
+        watcher.Step.ShouldBe(rollback ? UpdateStep.Ready : UpdateStep.None);
+        watcher.IsRollingBack.ShouldBe(rollback);
+    }
+
     private sealed class FakeFeeds : IUpdateFeedSource
     {
         public bool Required { get; set; } = true;
@@ -445,6 +613,8 @@ public sealed class UpdateWatcherTests : IDisposable
         public byte[]? Feed { get; set; } = [1, 2, 3];
 
         public Task<byte[]?>? Pending { get; set; }
+
+        public Exception? Error { get; set; }
 
         /// <summary>Сайт ответит 401: вход стирается.</summary>
         public bool RevokeOnAsk { get; set; }
@@ -462,6 +632,11 @@ public sealed class UpdateWatcherTests : IDisposable
         public Task<byte[]?> UpdatesFeedAsync(UpdateChannel channel, CancellationToken cancellationToken = default)
         {
             Asked.Add(channel);
+            if (Error is { } error)
+            {
+                throw error;
+            }
+
             if (RevokeOnAsk)
             {
                 SignedIn = false;
@@ -477,7 +652,17 @@ public sealed class UpdateWatcherTests : IDisposable
     {
         public List<int> Pids { get; } = [];
 
-        public void RelaunchAfter(int installerPid) => Pids.Add(installerPid);
+        public Exception? Error { get; set; }
+
+        public void RelaunchAfter(int installerPid)
+        {
+            if (Error is { } error)
+            {
+                throw error;
+            }
+
+            Pids.Add(installerPid);
+        }
     }
 
     private sealed class MemorySettings : ISettingsStore
@@ -533,6 +718,16 @@ public sealed class UpdateWatcherTests : IDisposable
 
         public int? InstallerPid { get; set; } = 4242;
 
+        public PendingUpdate? Pending { get; set; }
+
+        public Task<PendingUpdate?>? PendingTask { get; set; }
+
+        public Exception? DownloadError { get; set; }
+
+        public Exception? InstallError { get; set; }
+
+        public Task<PendingUpdate?> RestoreUpdateAsync(CancellationToken cancellationToken = default) => PendingTask ?? Task.FromResult(Pending);
+
         public async IAsyncEnumerable<UpdateProgress> DownloadUpdateAsync(string version, byte[]? siteFeed,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
@@ -543,11 +738,21 @@ public sealed class UpdateWatcherTests : IDisposable
                 await Task.Yield();
                 yield return step;
             }
+
+            if (DownloadError is { } error)
+            {
+                throw error;
+            }
         }
 
         public Task<int?> InstallUpdateAsync(string version, CancellationToken cancellationToken = default)
         {
             Installs.Add(version);
+            if (InstallError is { } error)
+            {
+                throw error;
+            }
+
             return Task.FromResult(InstallerPid);
         }
 

@@ -24,35 +24,67 @@ sealed interface DownloadResult {
 
     /**
      * Не скачалось: сеть, ответ не 200 (403 invalid_ticket или forbidden — устройство отозвано, 404 — файла нет), диск — файл
-     * удален. [reason] — для журнала: код ответа и код ошибки сайта, без адреса.
+     * сохранен только для повторяемого сетевого отказа. [reason] — для журнала, без адреса.
      */
-    data class Failed(val reason: String) : DownloadResult
+    data class Failed(val reason: String, val retryable: Boolean = false) : DownloadResult
 }
 
 /**
  * Загрузка APK обновления по ссылке-билету сайта (без токена: билет сам — право на файл): только https (http — только 127.0.0.1
  * для тестов, как у [AccountApi]), без перенаправлений и не длиннее размера из подписанного манифеста. Размер и SHA-256
  * сверяются по ходу — заголовкам сайта (длина, X-Checksum-SHA256) не верим на слово: не сошлись — [DownloadResult.BadFile],
- * оборвалось — [DownloadResult.Failed], билет истек — [DownloadResult.Expired]; во всех трех случаях файла [fetch] не
- * оставляет. Из тела ошибки 403 читается только код сайта ({"error":{"code":"…"}}). Ход — progress (получено, всего) примерно
- * каждые 256 КБ. При обрыве до трех попыток с Range; ответ 200 начинает файл заново. Сеть блокирующая: вызывать не в главном потоке.
+ * оборвалось — [DownloadResult.Failed], билет истек — [DownloadResult.Expired]. Частичный файл привязан к размеру и SHA-256
+ * подписанного манифеста и остается при временном отказе. Из ошибки 403 читается только код сайта. При обрыве до шести
+ * попыток с паузами и Range; ответ 200 начинает файл заново. Сеть блокирующая: вызывать не в главном потоке.
  */
 class ApkDownload(
     private val openConnection: (URI) -> HttpURLConnection = { it.toURL().openConnection() as HttpURLConnection },
     private val timeoutMs: Int = 60_000,
     private val userAgent: String = AccountApi.USER_AGENT,
+    private val pause: (Long) -> Unit = Thread::sleep,
 ) {
     /** Скачать [url] в [target]; [sha256] (строчными) и [size] — из подписанного манифеста. */
-    fun fetch(url: String, target: File, sha256: String, size: Long, progress: (received: Long, total: Long) -> Unit = { _, _ -> }): DownloadResult {
-        // Не используем файл от предыдущей попытки установки: билет и манифест могли смениться.
-        target.delete()
+    fun fetch(
+        url: String,
+        target: File,
+        sha256: String,
+        size: Long,
+        maxAttempts: Int = RETRY_DELAYS.size + 1,
+        retryOffset: Int = 0,
+        attempting: (attempt: Int) -> Unit = {},
+        waiting: (attempt: Int, received: Long, total: Long) -> Unit = { _, _, _ -> },
+        verifying: () -> Unit = {},
+        progress: (received: Long, total: Long) -> Unit = { _, _ -> },
+    ): DownloadResult {
+        if (!SHA256.matches(sha256) || size <= 0) return DownloadResult.Failed("identity")
+        if (maxAttempts !in 1..RETRY_DELAYS.size + 1 || retryOffset !in 0..RETRY_DELAYS.size) return DownloadResult.Failed("attempts")
         var result: DownloadResult = DownloadResult.Failed("network")
-        for (attempt in 0 until 3) {
+        try {
+            prepare(target, sha256, size)
+            if (target.isFile && target.length() == size) {
+                progress(size, size)
+                verifying()
+                if (verified(target, sha256, size)) {
+                    return DownloadResult.Done
+                }
+                target.delete()
+            }
+        } catch (e: IOException) {
+            return DownloadResult.Failed("storage " + e.javaClass.simpleName)
+        } catch (e: SecurityException) {
+            return DownloadResult.Failed("storage " + e.javaClass.simpleName)
+        }
+        for (attempt in 0 until maxAttempts.coerceIn(1, RETRY_DELAYS.size + 1)) {
+            if (Thread.currentThread().isInterrupted) return DownloadResult.Failed("cancelled", retryable = true)
+            attempting(attempt + 1)
             val retryable = try {
-                result = load(url, target, sha256, size, progress)
-                result == DownloadResult.Failed("short")
+                result = load(url, target, sha256, size, verifying, progress)
+                (result as? DownloadResult.Failed)?.retryable == true
+            } catch (e: StorageFailure) {
+                result = DownloadResult.Failed(e.message.orEmpty())
+                false
             } catch (e: IOException) {
-                result = DownloadResult.Failed(e.javaClass.simpleName)
+                result = DownloadResult.Failed(e.javaClass.simpleName, retryable = true)
                 true
             } catch (e: SecurityException) {
                 result = DownloadResult.Failed(e.javaClass.simpleName)
@@ -62,16 +94,64 @@ class ApkDownload(
                 false
             }
             if (!retryable || Thread.currentThread().isInterrupted) break
+            if (attempt < minOf(maxAttempts - 1, RETRY_DELAYS.size)) {
+                waiting(attempt + retryOffset + 1, retainedBytes(target, sha256, size), size)
+                try {
+                    pause(RETRY_DELAYS[minOf(attempt + retryOffset, RETRY_DELAYS.lastIndex)])
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    result = DownloadResult.Failed("cancelled", retryable = true)
+                    break
+                }
+            }
         }
 
-        if (result != DownloadResult.Done) {
-            target.delete()
+        if (result is DownloadResult.BadFile || result is DownloadResult.Failed && !result.retryable) {
+            discard(target)
         }
 
         return result
     }
 
-    private fun load(url: String, target: File, sha256: String, size: Long, progress: (Long, Long) -> Unit): DownloadResult {
+    /** Часть принадлежит именно этому подписанному файлу; билет в состоянии загрузки не хранится. */
+    fun retainedBytes(target: File, sha256: String, size: Long): Long {
+        val identity = File(target.path + ".identity")
+        if (!identity.isFile || identity.length() > IDENTITY_MAX || identity.readText() != "$size\n$sha256\n") return 0
+        return target.takeIf { it.isFile }?.length()?.takeIf { it in 0..size } ?: 0
+    }
+
+    /** Полный файл проверяется заново, в том числе после холодного запуска. */
+    fun verified(target: File, sha256: String, size: Long): Boolean = target.isFile && target.length() == size &&
+        target.inputStream().use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(BUFFER)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+            hex(digest.digest()) == sha256
+        }
+
+    fun discard(target: File) {
+        target.delete()
+        File(target.path + ".identity").delete()
+    }
+
+    private fun prepare(target: File, sha256: String, size: Long) {
+        val identity = File(target.path + ".identity")
+        if (identity.isFile && (identity.length() > IDENTITY_MAX || identity.readText() != "$size\n$sha256\n")) discard(target)
+        val count = retainedBytes(target, sha256, size)
+        if (target.exists() && count == 0L) discard(target)
+        target.parentFile?.mkdirs()
+        if (!identity.isFile) {
+            val temporary = File(identity.path + ".tmp")
+            temporary.writeText("$size\n$sha256\n")
+            if (!temporary.renameTo(identity)) throw IOException("identity write failed")
+        }
+    }
+
+    private fun load(url: String, target: File, sha256: String, size: Long, verifying: () -> Unit, progress: (Long, Long) -> Unit): DownloadResult {
         val uri = try {
             URI(url)
         } catch (_: URISyntaxException) {
@@ -91,12 +171,17 @@ class ApkDownload(
             connection.useCaches = false
             connection.setRequestProperty("User-Agent", userAgent)
             connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream")
-            if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
+            if (offset > 0) {
+                connection.setRequestProperty("Range", "bytes=$offset-")
+                connection.setRequestProperty("If-Range", "\"$sha256\"")
+            }
             connection.setRequestProperty("Accept-Encoding", "identity")
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
                 val error = if (code == HttpURLConnection.HTTP_FORBIDDEN) errorCode(connection) else null
-                return if (error == TICKET_EXPIRED) DownloadResult.Expired else DownloadResult.Failed("HTTP $code" + (error?.let { " $it" } ?: ""))
+                return if (error == TICKET_EXPIRED) DownloadResult.Expired else DownloadResult.Failed(
+                    "HTTP $code" + (error?.let { " $it" } ?: ""), retryable = code == 408 || code == 429 || code in 500..599,
+                )
             }
 
             if (code == HttpURLConnection.HTTP_PARTIAL) {
@@ -117,12 +202,14 @@ class ApkDownload(
 
             target.parentFile?.mkdirs()
             val digest = MessageDigest.getInstance("SHA-256")
-            if (offset > 0) target.inputStream().use { input ->
-                val buffer = ByteArray(BUFFER)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    digest.update(buffer, 0, read)
+            if (offset > 0) storage {
+                target.inputStream().use { input ->
+                    val buffer = ByteArray(BUFFER)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                    }
                 }
             }
             val step = MIN_STEP
@@ -130,9 +217,11 @@ class ApkDownload(
             var reported = offset
             progress(offset, size)
             connection.inputStream.use { input ->
-                FileOutputStream(target, offset > 0).use { output ->
+                val output = storage { FileOutputStream(target, offset > 0) }
+                try {
                     val buffer = ByteArray(BUFFER)
                     while (true) {
+                        if (Thread.currentThread().isInterrupted) return DownloadResult.Failed("cancelled", retryable = true)
                         val read = input.read(buffer)
                         if (read < 0) {
                             break
@@ -143,25 +232,39 @@ class ApkDownload(
                         }
 
                         digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
+                        storage { output.write(buffer, 0, read) }
                         received += read
                         if (received - reported >= step || received == size) {
                             reported = received
                             progress(received, size)
                         }
                     }
+                } finally {
+                    storage { output.close() }
                 }
             }
 
             // Короче манифеста — оборвалось на середине (сеть), а не другой файл.
             if (received < size) {
-                return DownloadResult.Failed("short")
+                return DownloadResult.Failed("short", retryable = true)
             }
 
+            verifying()
             return if (hex(digest.digest()) == sha256) DownloadResult.Done else DownloadResult.BadFile("sha256")
         } finally {
             connection.disconnect()
         }
+    }
+
+    /** Ошибка локального файла не является потерей сети и не запускает сетевые повторы. */
+    private class StorageFailure(cause: Exception) : IOException("storage " + cause.javaClass.simpleName, cause)
+
+    private inline fun <T> storage(action: () -> T): T = try {
+        action()
+    } catch (e: IOException) {
+        throw StorageFailure(e)
+    } catch (e: SecurityException) {
+        throw StorageFailure(e)
     }
 
     /** Код ошибки сайта из короткого тела ответа; нет, длиннее [ERROR_MAX] или не тот вид — null. */
@@ -206,6 +309,9 @@ class ApkDownload(
 
         /** Чаще, чем раз в 256 КБ, ход не сообщается: окну хватает процентов. */
         const val MIN_STEP = 256 * 1024L
+        const val IDENTITY_MAX = 128
+        val SHA256 = Regex("[0-9a-f]{64}")
+        val RETRY_DELAYS = listOf(5_000L, 15_000L, 30_000L, 60_000L, 60_000L)
 
         fun hex(bytes: ByteArray): String = bytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
     }

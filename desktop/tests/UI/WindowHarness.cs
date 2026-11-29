@@ -246,6 +246,10 @@ public abstract class WindowHarness : IDisposable
             return Task.FromResult(Update);
         }
 
+        public PendingUpdate? PendingUpdate { get; set; }
+
+        public Task<PendingUpdate?> RestoreUpdateAsync(CancellationToken cancellationToken = default) => Task.FromResult(PendingUpdate);
+
         /// <summary>Как служба качает обновление: ход загрузки по шагам.</summary>
         public IReadOnlyList<UpdateProgress> Download { get; set; } = [];
 

@@ -59,6 +59,9 @@ jobs:
       - name: Выпуск — release.sh, версия и текст страницы выпуска
         run: scripts/tests/release-test.sh
 
+      - name: Прогретый пинг телефонов
+        run: scripts/tests/libxray-warm-test.sh
+
       - name: Условия выпуска и отказы удаления пакета
         run: |
           python3 scripts/tests/release-gate-test.py
@@ -355,7 +358,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: android/app/libs/libXray.aar
-          key: libxray-${{ hashFiles('android/libxray.version', 'scripts/get-libxray.sh') }}
+          key: libxray-${{ hashFiles('android/libxray.version', 'scripts/get-libxray.sh', 'scripts/patch-libxray.py', 'scripts/native/libxray_warm_*.go') }}
 
       - if: steps.libxray.outputs.cache-hit != 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -493,7 +496,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: android/app/libs/libXray.aar
-          key: libxray-${{ hashFiles('android/libxray.version', 'scripts/get-libxray.sh') }}
+          key: libxray-${{ hashFiles('android/libxray.version', 'scripts/get-libxray.sh', 'scripts/patch-libxray.py', 'scripts/native/libxray_warm_*.go') }}
 
       - if: steps.libxray.outputs.cache-hit != 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -616,7 +619,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ios/Frameworks
-          key: libxray-ios-${{ hashFiles('android/libxray.version', 'scripts/get-libxray-ios.sh') }}
+          key: libxray-ios-${{ hashFiles('android/libxray.version', 'scripts/get-libxray-ios.sh', 'scripts/patch-libxray.py', 'scripts/native/libxray_warm_*.go') }}
 
       - if: steps.libxray.outputs.cache-hit != 'true'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5

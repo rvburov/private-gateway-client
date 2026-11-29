@@ -59,6 +59,9 @@ public interface IGatewayClient
     Task<UpdateOffer?> CheckForUpdateAsync(UpdateChannel channel, bool force, byte[]? siteFeed, CancellationToken cancellationToken = default) =>
         Task.FromResult<UpdateOffer?>(null);
 
+    /// <summary>Ранее начатая загрузка без запроса сайта; старая служба или отсутствие сохраненного задания — null.</summary>
+    Task<PendingUpdate?> RestoreUpdateAsync(CancellationToken cancellationToken = default) => Task.FromResult<PendingUpdate?>(null);
+
     /// <summary>
     /// Скачать обновление <paramref name="version"/>, найденное службой, по ссылке из свежей ленты сайта
     /// <paramref name="siteFeed"/> (билеты на файлы живут 30 минут): ход загрузки, последнее — готово (файл сверен с

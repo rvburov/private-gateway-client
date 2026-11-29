@@ -75,7 +75,11 @@ final class AppModel: ObservableObject {
     private var launchHandled = false
     /// Геобаза для флагов уже открыта за этот запуск (`Countries`).
     private var countriesOpened = false
-    private var latencyEpoch: UInt64 = 0
+    @Published private(set) var latencyEpoch: UInt64 = 0
+    private var latencyTask: Task<MeasureResult, Never>?
+    private var reportStateClock = ReportStateClock()
+
+    var reportStateStartedAt: Date? { reportStateClock.startedAt(expected: home.status) }
     private var historyGeneration: UInt64 = 0
 
     /// Ядро замера в процессе приложения отделено от ядра расширения. Под VPN меряется путь через активный туннель.
@@ -325,6 +329,7 @@ final class AppModel: ObservableObject {
         let beforeStatus = home.status
         systemVpn = tunnel.system
         home.status = TunnelView.status(system: tunnel.system, report: container.status.read(), appError: appError)
+        reportStateClock.observe(home.status)
         if beforeStatus != home.status {
             invalidateLatency()
         }
@@ -391,6 +396,7 @@ final class AppModel: ObservableObject {
 
     func invalidateLatency() {
         latencyEpoch &+= 1
+        latencyTask?.cancel()
     }
 
     /// «Обновить серверы» на главной и в «Серверах»: список заново и задержка всех серверов через отдельное ядро приложения.
@@ -402,14 +408,20 @@ final class AppModel: ObservableObject {
         latencyUpdated = [:]
         latencyViaVpn = connected
         let epoch = latencyEpoch
-        let result = await meter.measure(results: { [weak self] measured in
-            await self?.measuredLatency(measured, epoch: epoch)
-        }, chunk: { [weak self] in await self?.reload() })
+        let task = Task { [weak self, meter] in
+            await meter.measure(results: { [weak self] measured in
+                await self?.measuredLatency(measured, epoch: epoch)
+            }, chunk: { [weak self] in await self?.reload() })
+        }
+        latencyTask = task
+        let result = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+        latencyTask = nil
         if result != .running {
             home.measuring = false
         }
 
         await reload()
+        guard epoch == latencyEpoch, !Task.isCancelled else { return }
         switch result {
         case .done: post(texts.serverRefreshed)
         case .busy: post(texts.androidServersPingBusy)
@@ -514,6 +526,7 @@ final class AppModel: ObservableObject {
     /// Кнопка включения: включить или выключить защиту; в «Блокировке» — снять ее (окно сначала спрашивает). Подключаться не
     /// к чему — `home.power` скажет окну, куда вести.
     func togglePower() async {
+        invalidateLatency()
         if home.off, !blocked {
             await run { try await self.tunnel.connect() }
         } else {
@@ -575,16 +588,19 @@ final class AppModel: ObservableObject {
     /// «Повторить» в «Ошибке» и «Блокировке», «Повторить» и «Подключить» в уведомлении: подключиться снова — туннель
     /// поднимается, а оставленный без ядра перезапускает ядро, не опускаясь (`TunnelController.connect`).
     func retry() async {
+        invalidateLatency()
         await run { try await self.tunnel.connect() }
     }
 
     func select(_ id: String) async {
         let state = home.status.state
+        if id != home.selectedId, state != .off, state != .stopping { invalidateLatency() }
         await run { try await self.actions.select(id, state: state) }
     }
 
     func connectTo(_ id: String) async {
         let state = home.status.state
+        if id != home.selectedId || state == .off || state == .error { invalidateLatency() }
         await run { try await self.actions.connectTo(id, state: state) }
     }
 

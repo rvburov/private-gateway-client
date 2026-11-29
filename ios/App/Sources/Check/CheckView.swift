@@ -247,7 +247,7 @@ struct CheckView: View {
         let real = [CheckRows.real(input), input.direct].compactMap { $0 }
         let content = CheckReportInput(
             rows: rows, delay: DelayLook.rows(delay, texts), why: DelayLook.why(delay, server: server, texts), hinder: hinder, networks: networks,
-            journal: log, about: about, state: state, real: real, now: now, settings: settings
+            journal: log, about: about, state: state, stateStartedAt: input.stateStartedAt, real: real, now: now, settings: settings
         )
         reportName = CheckReport.fileName(now)
         report = ReportFile(text: CheckReport.text(content, texts))

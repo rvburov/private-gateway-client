@@ -258,6 +258,8 @@ final class SettingsTests: XCTestCase {
     func testAboutVersionLineNamesAppSystemAndArchitecture() {
         XCTAssertEqual(AboutLook.version(AboutInfo(app: "0.1.0", system: "iOS 18.1", arch: "arm64"), texts), "Версия 0.1.0 · iOS 18.1 · arm64")
         XCTAssertEqual(AboutLook.version(AboutInfo(), PgTexts(.english)), "Version — · — · —")
+        XCTAssertEqual(AboutLook.updates(texts), "Обновления устанавливаются через App Store или TestFlight.")
+        XCTAssertEqual(AboutLook.updates(PgTexts(.english)), "Install updates through the App Store or TestFlight.")
     }
 
     func testFooterHasTheAppAndCoreVersionsWithoutTheService() {

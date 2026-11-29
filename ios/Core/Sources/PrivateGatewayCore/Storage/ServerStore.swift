@@ -571,6 +571,8 @@ public actor ServerStore {
 
     /// Итоги замера задержки — одной записью: список обновляется порцией, а не по строке.
     public func setLatency(_ results: [String: Latency]) throws {
+        // Отмена могла прийти, пока запись ждала очереди актора: прежняя серия не меняет историю.
+        guard !Task.isCancelled else { return }
         try change { state in
             for index in state.servers.indices {
                 if let latency = results[state.servers[index].id] {

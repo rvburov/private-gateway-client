@@ -395,7 +395,10 @@ fun AppScreen(
                         val tunnel by settings.tunnel.collectAsStateWithLifecycle()
                         // «Экспорт отчета»: системное окно «Сохранить» — приложению только выбранный файл, без разрешения на память.
                         val report = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { file ->
-                            file?.let { checks.save(it, CheckReport.build(context, ui, check, inspect.networks, core, tunnel, language)) }
+                            file?.let {
+                                checks.save(it, CheckReport.build(context, ui, check, inspect.networks, core, tunnel, language,
+                                    stateStartedAt = checks.stateStartedAt(ui.status)))
+                            }
                         }
                         // Проверить: внешний IP заново (его ведет MainViewModel, как для главной) и то, что проверка меряет сама.
                         val run = {

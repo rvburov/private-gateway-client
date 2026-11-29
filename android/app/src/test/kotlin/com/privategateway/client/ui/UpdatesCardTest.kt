@@ -162,6 +162,34 @@ class UpdatesCardTest {
     }
 
     @Test
+    fun `waiting verification paused and cached readiness keep distinct actions`() {
+        var view by mutableStateOf(offer.copy(step = InstallStep.Waiting, received = 100, total = 300))
+        var installs = 0
+        var checks = 0
+        compose.setContent { PgTheme { AboutScreen("26.10.21", {}, {}, {}, updates = view, onCheckUpdates = { checks++ }, onInstallUpdate = { installs++ }) {} } }
+        val state = compose.onNodeWithTag("about.updates.state")
+        val install = compose.onNodeWithTag("about.updates.install")
+        state.assertTextEquals(context.getString(R.string.android_update_waiting))
+        install.assertTextEquals(context.getString(R.string.about_update_waiting_button)).assertIsNotEnabled()
+        compose.onNodeWithTag("about.updates.progress").assertExists()
+        compose.onNodeWithTag("about.updates.bytes").assertExists()
+        view = view.copy(step = InstallStep.Verifying, received = 300)
+        state.assertTextEquals(context.getString(R.string.android_update_verifying))
+        install.assertTextEquals(context.getString(R.string.about_update_verifying_button)).assertIsNotEnabled()
+        view = view.copy(step = InstallStep.Failed, received = 100)
+        state.assertTextEquals(context.getString(R.string.about_update_paused))
+        install.assertTextEquals(context.getString(R.string.android_update_resume)).assertIsEnabled()
+        compose.onNodeWithTag("about.updates.check").assertIsEnabled().performClick()
+        compose.onNodeWithTag("about.updates.site").assertDoesNotExist()
+        assertEquals(1, checks)
+        view = view.copy(step = InstallStep.Ready, received = 300)
+        state.assertTextEquals(context.getString(R.string.android_update_ready))
+        install.assertTextEquals(context.getString(R.string.android_update_installReady)).assertIsEnabled().performClick()
+        assertEquals(1, installs)
+        compose.onNodeWithTag("about.updates.bytes").assertDoesNotExist()
+    }
+
+    @Test
     fun `new versions lead to the downloads page of the site, not to github`() {
         val links = Links()
         compose.setContent {

@@ -35,7 +35,8 @@ cat > "$dir/xray.json" <<'JSON'
 }
 JSON
 
-(cd "$dir/www" && nohup python3 -m http.server 18080 --bind 127.0.0.1 > "$dir/http.log" 2>&1 &)
+# HTTP/1.1 сохраняет соединение: native-проба измеряет второй HEAD того же сокета.
+(cd "$dir/www" && nohup python3 -m http.server 18080 --bind 127.0.0.1 --protocol HTTP/1.1 > "$dir/http.log" 2>&1 &)
 nohup "$xray" run -c "$dir/xray.json" > "$dir/xray.log" 2>&1 &
 
 for _ in $(seq 1 20); do

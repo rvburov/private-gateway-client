@@ -8,10 +8,12 @@ import android.provider.Settings
 import androidx.annotation.VisibleForTesting
 import com.privategateway.client.BuildConfig
 import com.privategateway.client.account.UpdatesFeedSource
+import com.privategateway.client.core.account.UpdatesFeed
 import com.privategateway.client.core.updates.ApkDownload
 import com.privategateway.client.core.updates.DownloadResult
 import com.privategateway.client.core.updates.SemVer
 import com.privategateway.client.core.updates.UpdateCheck
+import com.privategateway.client.core.updates.UpdateProof
 import com.privategateway.client.core.updates.UpdateResult
 import com.privategateway.client.data.SettingsRepository
 import com.privategateway.client.data.UpdateInstallation
@@ -25,17 +27,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.Properties
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -63,6 +68,14 @@ enum class InstallStep {
 
     /** APK качается: ход — [UpdatesView.received] из [UpdatesView.total]. */
     Downloading,
+
+    /** Временный отказ: часть сохранена, следующая попытка начнется после паузы. */
+    Waiting,
+
+    Verifying,
+
+    /** APK и подписанный манифест восстановлены и проверены; установка — по кнопке. */
+    Ready,
 
     /** APK сверен и передан установщику Android: ждем подтверждения пользователя в окне Android. */
     Installing,
@@ -101,7 +114,8 @@ data class UpdatesView(
  * часов после удачного ответа сайта (его итог помнят настройки: после перезапуска карточка показывает его без запроса), после
  * неудачи — не раньше чем через 30 минут, с частичной раскаткой по номеру установки. «Скачать и установить»: нет разрешения
  * «Установка неизвестных приложений» — настройка Android ([prompts]); иначе свежая лента (билет живет 30 минут, а раскатку
- * могли остановить), APK в cacheDir с ходом, сверка размера и SHA-256 с подписанным манифестом (не сошлось — файла нет),
+ * могли остановить), APK в приватной папке без резервного копирования с ходом и сохранением части, сверка размера и SHA-256
+ * с подписанным манифестом (не сошлось — файла нет),
  * сессия [ApkInstaller] и окно подтверждения Android ([prompts]). Работа — в своей области: закрытое окно загрузку не
  * обрывает. В журнал «Проверки» — итоги без ссылок.
  */
@@ -118,6 +132,7 @@ class AppUpdates @Inject constructor(
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, failure ->
             journal.error("update  unexpected " + failure.javaClass.simpleName)
+            view.update { it.copy(checking = false, step = InstallStep.Failed) }
         },
     )
     private val lock = Mutex()
@@ -159,6 +174,12 @@ class AppUpdates @Inject constructor(
     @VisibleForTesting
     internal var download: ApkDownload = ApkDownload(userAgent = "Private-Gateway-Client/" + BuildConfig.VERSION_NAME)
 
+    @VisibleForTesting
+    internal var retryPause: suspend (Long) -> Unit = { delay(it) }
+
+    private val downloadFile: File get() = File(File(context.noBackupFilesDir, FOLDER), FILE)
+    private val proofFile: File get() = File(File(context.noBackupFilesDir, FOLDER), PROOF)
+
     val state: StateFlow<UpdatesView> = view.asStateFlow()
 
     /**
@@ -191,11 +212,10 @@ class AppUpdates @Inject constructor(
                 restored = true
                 restore(memo)
                 restoreInstallation()
-                // Недокачанный файл прошлого запуска больше не нужен.
-                File(context.cacheDir, FOLDER).listFiles()?.forEach { it.delete() }
+                if (session == null) restoreDownload()
             }
 
-            if (session == null && view.value.step != InstallStep.Failed && due(memo)) {
+            if (session == null && view.value.step !in setOf(InstallStep.Failed, InstallStep.Ready) && due(memo)) {
                 ask(auto = true)
             }
         }
@@ -207,7 +227,7 @@ class AppUpdates @Inject constructor(
      */
     suspend fun backgroundCheck() {
         lock.withLock {
-            if (session != null || view.value.step == InstallStep.Downloading) {
+            if (session != null || view.value.step in setOf(InstallStep.Downloading, InstallStep.Waiting, InstallStep.Verifying, InstallStep.Ready)) {
                 return
             }
 
@@ -238,7 +258,7 @@ class AppUpdates @Inject constructor(
     /** «Проверить»: сразу, мимо 12 часов и без частичной раскатки — попросил сам пользователь. Уже идет — null. */
     fun check(): Job? {
         val current = view.value
-        if (current.checking || current.step == InstallStep.Downloading || current.step == InstallStep.Installing) {
+        if (current.checking || current.step in setOf(InstallStep.Downloading, InstallStep.Waiting, InstallStep.Verifying, InstallStep.Installing)) {
             return null
         }
 
@@ -249,7 +269,7 @@ class AppUpdates @Inject constructor(
     /** «Скачать и установить» найденное обновление. Уже идет или нет разрешения (открыта настройка) — null. */
     fun install(): Job? {
         val current = view.value
-        if (current.checking || current.step == InstallStep.Downloading) {
+        if (current.checking || current.step in setOf(InstallStep.Downloading, InstallStep.Waiting, InstallStep.Verifying)) {
             return null
         }
 
@@ -272,7 +292,7 @@ class AppUpdates @Inject constructor(
             return null
         }
 
-        view.update { it.copy(step = InstallStep.Downloading, received = 0, total = 0) }
+        view.update { it.copy(step = InstallStep.Downloading) }
         return scope.launch { lock.withLock { fetchAndInstall() } }
     }
 
@@ -285,8 +305,8 @@ class AppUpdates @Inject constructor(
                 return
             }
             if (alreadyInstalled(waiting)) {
-                finishInstallation()
-                view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None) }
+                finishInstallation(cleanPackage = true)
+                view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
             } else if (waiting.committed && installer.owns(waiting.id)) {
                 session = waiting
                 confirmationSession = null
@@ -298,6 +318,7 @@ class AppUpdates @Inject constructor(
                 finishInstallation()
                 journal.warning("update install  session no longer available")
                 view.update { it.copy(step = InstallStep.Failed) }
+                restoreDownload()
             }
         } catch (e: CancellationException) {
             throw e
@@ -312,7 +333,7 @@ class AppUpdates @Inject constructor(
         try {
             // Повторная загрузка уже отменяет прежнюю установку. Ее приемник не должен ждать сетевой mutex и
             // удерживать goAsync до таймаута Android. При холодном запуске сначала читаем сохраненную сессию.
-            if (view.value.step == InstallStep.Downloading) return@launch
+            if (view.value.step in setOf(InstallStep.Downloading, InstallStep.Waiting, InstallStep.Verifying)) return@launch
             val observed = session ?: settings.updateInstallation.first() ?: return@launch
             if (observed.id != id) return@launch
             lock.withLock {
@@ -322,8 +343,8 @@ class AppUpdates @Inject constructor(
                 }
 
                 if (alreadyInstalled(waiting)) {
-                    finishInstallation()
-                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None) }
+                    finishInstallation(cleanPackage = true)
+                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
                     return@withLock
                 }
 
@@ -338,23 +359,26 @@ class AppUpdates @Inject constructor(
                     return@withLock
                 }
 
-                finishInstallation()
+                finishInstallation(cleanPackage = status == PackageInstaller.STATUS_SUCCESS)
                 view.update { it.copy(status = UpdateStatus.Available, version = waiting.version) }
                 when (status) {
                     PackageInstaller.STATUS_SUCCESS -> {
                         journal.info("update install  done")
-                        view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None) }
+                        view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
                     }
 
                     PackageInstaller.STATUS_FAILURE_ABORTED -> {
                         // Отказ в окне Android — не ошибка: карточка снова предлагает обновление.
                         journal.info("update install  cancelled")
-                        view.update { it.copy(step = InstallStep.None) }
+                        view.update { it.copy(step = InstallStep.None, received = 0, total = 0) }
+                        restoreDownload()
                     }
 
                     else -> {
                         journal.warning("update install  failed $status " + message.orEmpty().take(MESSAGE_MAX))
                         view.update { it.copy(step = InstallStep.Failed) }
+                        restoreDownload()
+                        if (view.value.step == InstallStep.Ready) view.update { it.copy(step = InstallStep.Failed) }
                     }
                 }
             }
@@ -372,8 +396,8 @@ class AppUpdates @Inject constructor(
             val waiting = settings.updateInstallation.first() ?: return
             when {
                 alreadyInstalled(waiting) -> {
-                    finishInstallation()
-                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None) }
+                    finishInstallation(cleanPackage = true)
+                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
                 }
                 installer.owns(waiting.id) -> {
                     if (waiting.committed) {
@@ -411,11 +435,83 @@ class AppUpdates @Inject constructor(
         return SemVer.parse(installed)?.let { it >= target } == true
     }
 
-    private suspend fun finishInstallation() {
+    private suspend fun finishInstallation(cleanPackage: Boolean = false) {
         session = null
         confirmationSession = null
         prompt.value = null
-        settings.setUpdateInstallation(null)
+        try {
+            settings.setUpdateInstallation(null)
+        } catch (e: IOException) {
+            if (!cleanPackage) throw e
+            journal.warning("update install  cleanup pending " + e.javaClass.simpleName)
+        }
+        if (cleanPackage) {
+            try {
+                download.discard(downloadFile)
+                proofFile.delete()
+            } catch (e: SecurityException) {
+                journal.warning("update install  package cleanup pending " + e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /** Только подписанное состояние без билета; Android backup не переносит APK и задачу на другое устройство. */
+    private fun saveProof(offer: UpdateResult.Available) {
+        val proof = offer.proof ?: throw IOException("signed proof unavailable")
+        proofFile.parentFile?.mkdirs()
+        val temporary = File(proofFile.path + ".tmp")
+        temporary.outputStream().use { output ->
+            Properties().apply {
+                setProperty("version", proof.version)
+                setProperty("manifest", proof.manifest)
+                setProperty("signature", proof.signature)
+            }.store(output, null)
+        }
+        if (!temporary.renameTo(proofFile)) throw IOException("signed proof write failed")
+    }
+
+    private suspend fun savedOffer(): UpdateResult.Available? {
+        return try {
+            if (!proofFile.isFile || proofFile.length() > PROOF_MAX) return null
+            val properties = Properties().apply { proofFile.inputStream().use { load(it) } }
+            val proof = UpdateProof(properties.getProperty("version") ?: return null,
+                properties.getProperty("manifest") ?: return null, properties.getProperty("signature") ?: return null)
+            val current = SemVer.parse(installed)
+            val target = SemVer.parse(proof.version)
+            if (current != null && target != null && target <= current) {
+                download.discard(downloadFile)
+                proofFile.delete()
+                return null
+            }
+            UpdateCheck.restore(installed, keys(), proof, settings::rememberUpdatePolicy)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            journal.warning("update download  saved proof unreadable " + e.javaClass.simpleName)
+            null
+        }
+    }
+
+    private suspend fun restoreDownload() {
+        try {
+            val offer = savedOffer() ?: return
+            val received = withContext(Dispatchers.IO) { download.retainedBytes(downloadFile, offer.sha256, offer.size) }
+            if (received <= 0) return
+            val ready = received == offer.size && withContext(Dispatchers.IO) { download.verified(downloadFile, offer.sha256, offer.size) }
+            if (received == offer.size && !ready) {
+                download.discard(downloadFile)
+                proofFile.delete()
+                view.update { it.withResult(offer, clock()).copy(step = InstallStep.BadFile, received = 0, total = offer.size) }
+                journal.warning("update download  restored package failed verification")
+                return
+            }
+            view.update { it.withResult(offer, clock()).copy(step = if (ready) InstallStep.Ready else InstallStep.Failed, received = received, total = offer.size) }
+            journal.info("update download  restored " + if (ready) "verified package" else "partial package")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            journal.warning("update download  restore failed " + e.javaClass.simpleName)
+        }
     }
 
     private suspend fun markCommitted(waiting: UpdateInstallation) {
@@ -489,7 +585,15 @@ class AppUpdates @Inject constructor(
 
             memorize(result, now)
             view.update { current ->
-                current.withResult(result, now).copy(step = InstallStep.None)
+                current.withResult(result, now).copy(step = InstallStep.None, received = 0, total = 0)
+            }
+            if (result is UpdateResult.Available && downloadFile.isFile && download.retainedBytes(downloadFile, result.sha256, result.size) > 0) {
+                saveProof(result)
+                restoreDownload()
+            } else if (result == UpdateResult.Failed) {
+                // Отказ проверки ленты не отменяет уже проверенный пакет. Отзыв входа и signed stop сюда не попадают;
+                // сохраненные подпись, политика и SHA-256 проверяются заново, без доверия прежнему состоянию окна.
+                restoreDownload()
             }
         } catch (e: CancellationException) {
             throw e
@@ -512,12 +616,27 @@ class AppUpdates @Inject constructor(
             // Повторная попытка относится к новой сессии: старое подтверждение больше не должно открыться во время загрузки.
             (session ?: settings.updateInstallation.first())?.let { installer.abandon(it.id) }
             finishInstallation()
+            val saved = savedOffer()
+            if (saved != null && saved.version == view.value.version && withContext(Dispatchers.IO) { download.verified(downloadFile, saved.sha256, saved.size) }) {
+                hand(saved, downloadFile)
+                return
+            }
+            var usedAttempts = 0
             for (attempt in 1..TICKET_TRIES) {
                 // Билет на файл живет 30 минут, а раскатку могли остановить: перед загрузкой — лента заново.
-                val fresh = UpdateCheck.check(installed, keys(), feeds::updates, files, remember = settings::rememberUpdatePolicy, report = ::rejected)
+                var unreachable = false
+                val fresh = UpdateCheck.check(installed, keys(), { channel ->
+                    feeds.updates(channel).also { unreachable = it == UpdatesFeed.Unreachable }
+                }, files, remember = settings::rememberUpdatePolicy, report = ::rejected)
                 val now = clock()
                 memorize(fresh, now)
                 if (fresh !is UpdateResult.Available) {
+                    if (fresh == UpdateResult.Failed && unreachable && attempt < TICKET_TRIES) {
+                        journal.warning("update download  feed unavailable; retry $attempt")
+                        view.update { it.copy(step = InstallStep.Waiting) }
+                        retryPause(RETRY_DELAYS[attempt - 1])
+                        continue
+                    }
                     journal.info("update install  nothing to install: " + name(fresh))
                     // Не спросилось — «не удалось», предложение остается; новее нет или входа нет — так и показать.
                     view.update {
@@ -526,19 +645,31 @@ class AppUpdates @Inject constructor(
                     return
                 }
 
-                view.update { it.withResult(fresh, now).copy(step = InstallStep.Downloading, received = 0, total = fresh.size) }
-                val file = File(File(context.cacheDir, FOLDER), FILE)
-                val loaded = withContext(Dispatchers.IO) {
-                    download.fetch(fresh.url, file, fresh.sha256, fresh.size) { received, total ->
-                        view.update { it.copy(received = received, total = total) }
+                saveProof(fresh)
+                val file = downloadFile
+                val retained = withContext(Dispatchers.IO) { download.retainedBytes(file, fresh.sha256, fresh.size) }
+                view.update { it.withResult(fresh, now).copy(step = InstallStep.Downloading, received = retained, total = fresh.size) }
+                val loaded = runInterruptible(Dispatchers.IO) {
+                    download.fetch(fresh.url, file, fresh.sha256, fresh.size, maxAttempts = FILE_TRIES - usedAttempts, retryOffset = usedAttempts,
+                        attempting = { usedAttempts++ }, waiting = { retry, received, total ->
+                        journal.warning("update download  no progress; retry $retry; received $received of $total")
+                        view.update { it.copy(step = InstallStep.Waiting, received = received, total = total) }
+                    }, verifying = {
+                        view.update { it.copy(step = InstallStep.Verifying) }
+                    }) { received, total ->
+                        view.update { it.copy(step = InstallStep.Downloading, received = received, total = total) }
                     }
+                }
+                if (loaded != DownloadResult.Done) {
+                    val received = withContext(Dispatchers.IO) { download.retainedBytes(file, fresh.sha256, fresh.size) }
+                    view.update { it.copy(received = received, total = fresh.size) }
                 }
 
                 when (loaded) {
                     DownloadResult.Done -> hand(fresh, file)
                     DownloadResult.Expired -> {
                         journal.warning("update download  ticket expired")
-                        if (attempt < TICKET_TRIES) {
+                        if (attempt < TICKET_TRIES && usedAttempts < FILE_TRIES) {
                             continue
                         }
 
@@ -546,11 +677,13 @@ class AppUpdates @Inject constructor(
                     }
 
                     is DownloadResult.BadFile -> {
+                        proofFile.delete()
                         journal.warning("update download  file does not match the manifest: " + loaded.reason)
                         view.update { it.copy(step = InstallStep.BadFile) }
                     }
 
                     is DownloadResult.Failed -> {
+                        if (!loaded.retryable) proofFile.delete()
                         journal.warning("update download  failed: " + loaded.reason)
                         view.update { it.copy(step = InstallStep.Failed) }
                     }
@@ -559,6 +692,8 @@ class AppUpdates @Inject constructor(
                 return
             }
         } catch (e: CancellationException) {
+            journal.info("update download  cancelled; partial package retained")
+            view.update { it.copy(step = InstallStep.Failed) }
             throw e
         } catch (e: Exception) {
             clearMemo()
@@ -567,7 +702,7 @@ class AppUpdates @Inject constructor(
         }
     }
 
-    /** Сверенный APK — в сессию установщика Android; копия в cacheDir после этого не нужна. */
+    /** Сверенный APK — в сессию Android; локальная копия остается до подтвержденной установки, включая отмену и отказ. */
     private suspend fun hand(offer: UpdateResult.Available, file: File) {
         view.update { it.copy(step = InstallStep.Installing, received = offer.size, total = offer.size) }
         try {
@@ -598,8 +733,6 @@ class AppUpdates @Inject constructor(
             }
             journal.warning("update install  failed " + e.javaClass.simpleName)
             view.update { it.copy(step = InstallStep.Failed) }
-        } finally {
-            file.delete()
         }
     }
 
@@ -663,6 +796,10 @@ class AppUpdates @Inject constructor(
         const val KEYS = "update-keys"
         const val FOLDER = "updates"
         const val FILE = "update.apk"
+        const val PROOF = "pending.properties"
+        const val PROOF_MAX = 512 * 1024L
+        val RETRY_DELAYS = listOf(5_000L, 15_000L, 30_000L, 60_000L, 60_000L)
+        const val FILE_TRIES = 6
 
         /** Проверка при показе окна после удачного ответа сайта — не чаще. */
         const val PERIOD_MS = 12 * 60 * 60_000L
@@ -673,8 +810,8 @@ class AppUpdates @Inject constructor(
         /** Текст ошибки установщика Android в журнале — не длиннее. */
         const val MESSAGE_MAX = 200
 
-        /** Загрузок по свежему билету: первая и одна повторная, если билет истек. */
-        const val TICKET_TRIES = 2
+        /** Свежие билеты не увеличивают общий предел файловых запросов. */
+        const val TICKET_TRIES = 6
 
         fun name(result: UpdateResult): String = if (result is UpdateResult.Available) "Available " + result.version else result.javaClass.simpleName
 

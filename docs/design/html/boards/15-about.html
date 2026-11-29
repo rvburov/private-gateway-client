@@ -42,18 +42,22 @@
   .up-actions { display: flex; gap: 10px; margin-top: 4px; }
   .up-actions .btn-primary { flex: 1; height: 44px; }
   .up-actions .btn-secondary { height: 44px; }
+  /* Высота живых кнопок Android — PgPrimaryButton/PgSecondaryButton 40 dp; десктоп — 44. */
+  .pg-frame[data-device="android"] .up-actions :is(.btn-primary, .btn-secondary) { height: 40px; min-height: 40px; }
   .btn-secondary.up-left { height: 40px; align-self: flex-start; }
   .up-rollback { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
   .up-row { display: flex; align-items: center; gap: 16px; }
 
   /* Загрузка сама становится «Готово» через 3 с: полоса растет, потом рамка зеленеет — без скрипта на доске */
   .up-fill.run { animation: up-fill 3s ease-in-out both; }
+  .up-fill.resume-run { animation-name: up-resume; }
   .up-state.auto { gap: 0; }
   .up-phase { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
   .up-state.auto > .up-phase.load { animation: up-collapse 0s 3s forwards; }
   .up-state.auto > .up-phase.done { max-height: 0; visibility: hidden; animation: up-expand 0s 3s forwards; }
   .up-card:has(> .up-state.auto:not([hidden])) { animation: up-border 0s 3s forwards; }
   @keyframes up-fill { from { transform: scaleX(.04); } to { transform: scaleX(1); } }
+  @keyframes up-resume { from { transform: scaleX(.64); } to { transform: scaleX(1); } }
   @keyframes up-collapse { to { max-height: 0; visibility: hidden; } }
   @keyframes up-expand { to { max-height: 600px; visibility: visible; } }
   @keyframes up-border { to { border-color: var(--pg-color-status-success-line); } }
@@ -107,7 +111,7 @@
   сворачивает предложение. «Откатить на 0.1.2» — прежняя версия, служба вернет ее сама. «Сообщать о новых версиях» — проверка
   после запуска и раз в 12 часов с уведомлением; выбора канала нет, пока сайт не выпускает беты (решение владельца 2026-11-19). Ссылки разделены полосами: лицензии и политика открываются листом, «Сообщить о проблеме» ведет на
   «Проверку» (там отчет). «VPN продолжает работать» показывается только при подключенном VPN, без паузы и известной
-  потери сети; иначе под полосой только объем загрузки. Ошибка подписи или устаревшая политика выпуска —
+  потери сети; иначе под полосой только объем загрузки. Временный обрыв или временный отказ сайта переводит загрузку в «Повторная попытка» с сохраненным объемом: максимум шесть попыток с паузами 5, 15, 30, 60 и 60 секунд. Затем — «Продолжить загрузку». Таймаут отслеживает отсутствие прогресса. При новом запуске незавершенная загрузка предлагается к продолжению, а полностью проверенный пакет остается готовым без сети. Проверка файла — отдельная фаза; установка начинается только по действию пользователя. Ошибка сайта сама не отключает VPN: кадр повторной попытки сохраняет зеленый щит, а потеря VPN отображается состоянием защиты отдельно. Ошибка подписи или устаревшая политика выпуска —
   «Проверить обновления не удалось», а не «У вас последняя версия». Отзыв входа при загрузке возвращает
   предложение войти; после нового входа лента проверяется заново.<br>
   Обновления — с сайта Private Gateway Web (0.3.0): ленту окно берет своим входом в аккаунт и передает службе, подпись
@@ -119,12 +123,12 @@
   «Продолжить установку»: повторно запрашивает подтверждение той же сессии без скачивания APK.
   Системный экран открывается только у активного окна (RESUMED). После перезапуска клиент восстанавливает свою уже переданную Android сессию и запрашивает у системы
   новое подтверждение без повторной загрузки APK. Оно открывается, когда окно приложения на экране. Незавершенная подготовка
-  или пропавшая сессия требуют повтора, если новая версия еще не установлена. Старый Intent не сохраняется. Отмена
-  подтверждения сохраняет прежнюю рабочую версию. На Android под полосой только объем файла.</p>
+  или пропавшая сессия допускают повторную передачу уже проверенного APK по кнопке «Установить обновление», если новая версия еще не установлена. Старый Intent не сохраняется. Отмена
+  подтверждения сохраняет прежнюю рабочую версию и проверенный APK; повторное скачивание для новой попытки установки не требуется. После отказа Android готовый файл также остается до подтвержденной установки. На Android под полосой только объем файла. У iOS собственной загрузки IPA, карточки обновлений и кнопки магазина в приложении нет: обновление выполняется через канал установки iOS.</p>
 
 <div class="pg-screens">
   <!-- ===================== Последняя версия · весь путь обновления ===================== -->
-  <section class="pg-screen" data-state="connected" data-caption="Последняя версия · «Проверить» ведет дальше по шагам">
+  <section class="pg-screen" data-state="connected" data-caption="О программе · обновление по правилам выбранной ОС">
     <div class="pg-page-header">
       <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
       <span class="t-h1 pg-ellipsis">О программе</span>
@@ -141,11 +145,12 @@
           </div>
         </div>
 
+        <span class="t-caption t-wrap" data-os="ios" data-ui-text="about.updates.ios">Обновления устанавливаются через App Store или TestFlight.</span>
+
         <!-- Android (0.3.0): проверяет само при показе окна, не чаще раза в 12 часов, и кнопкой «Проверить» — по ленте сайта
              своим входом в аккаунт, подпись — встроенным ключом. Есть новее — «Скачать и установить»: загрузка по билету с
              полосой, сверка SHA-256 и размера с подписанным манифестом, окно установки Android. Нет разрешения на установку —
-             «Разрешите Private Gateway устанавливать обновления…» и переход в настройку Android; файл не прошел проверку или
-             Android не поставил — так и сказано, рядом «Скачать на сайте». iPhone обновляет App Store — карточки нет. -->
+             «Разрешите Private Gateway устанавливать обновления…» и переход в настройку Android; при сохраненной части или проверенном APK доступны продолжение и «Проверить» внутри приложения. Без сохраненных данных или при неверном файле остается запасная кнопка «Скачать на сайте». iPhone обновляет App Store — карточки нет. -->
         <div class="card up-card" data-os="android">
           <div class="up-state idle" data-page="a-latest">
             <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
@@ -164,7 +169,7 @@
               <span class="t-caption t-wrap" data-ui-text="android.update.downloading">Загружаем обновление 0.2.0…</span>
               <div class="up-bullets"><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Быстрее переподключение после сна</span></span><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Новые правила маршрутизации по сайтам</span></span><span class="up-bullet"><span class="up-dot">•</span><span class="t-wrap">Исправления в проверке утечек DNS</span></span></div>
               <div class="up-track"><div class="up-fill run"></div></div>
-              <span class="t-caption t-wrap">18,4 из 28,7 МБ · VPN продолжает работать</span>
+              <span class="t-caption t-wrap">18,4 из 28,7 МБ</span>
               <div class="up-actions"><button class="btn-primary" disabled>Загружаем…</button><button class="btn-secondary" disabled>Проверить</button></div>
             </div>
             <div class="up-phase done">
@@ -237,7 +242,7 @@
           <div class="divider" data-os="desktop"></div>
           <div class="ab-comp" data-os="desktop"><span class="t-strong">Hysteria2, TUIC</span><span class="ab-value">sing-box 1.14.3</span></div>
           <div class="divider"></div>
-          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="desktop">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
+          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="windows">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="macos linux">sing-box 1.14.3 · встроен в ОС</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
           </div>
         </div>
 
@@ -320,7 +325,7 @@
   </section>
 
   <!-- ===================== Доступно обновление ===================== -->
-  <section class="pg-screen" data-state="connected" data-caption="Доступно обновление 0.2.0">
+  <section class="pg-screen" data-os="desktop" data-state="connected" data-caption="Доступно обновление 0.2.0">
     <div class="pg-page-header">
       <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
       <span class="t-h1 pg-ellipsis">О программе</span>
@@ -392,7 +397,7 @@
           <div class="divider" data-os="desktop"></div>
           <div class="ab-comp" data-os="desktop"><span class="t-strong">Hysteria2, TUIC</span><span class="ab-value">sing-box 1.14.3</span></div>
           <div class="divider"></div>
-          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="desktop">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
+          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="windows">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="macos linux">sing-box 1.14.3 · встроен в ОС</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
           </div>
         </div>
 
@@ -474,8 +479,158 @@
     <div class="pg-island" data-active="settings"></div>
   </section>
 
+  <!-- Устойчивое обновление 2026-11-29: сеть, проверка, ручное продолжение, восстановление после запуска. -->
+
+  <section class="pg-screen" data-os="desktop android" data-state="connected" data-caption="Временный отказ сайта · повторная попытка при работающем VPN" data-update-state="waiting">
+    <div class="pg-page-header">
+      <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
+      <span class="t-h1 pg-ellipsis">О программе</span>
+    </div>
+    <div class="pg-page" data-update-state="waiting"><div class="ab-body">
+      <div class="card ab-app"><span class="ab-logo"><i data-icon="Shield" data-detail="Mark.Ok" data-stroke="1.9" data-size="30"></i></span><div class="pg-stack pg-grow" style="margin-left: 16px; gap: 4px"><span class="t-title t-wrap">Private Gateway Client</span><span class="t-caption t-wrap">Версия 0.1.2 · <span data-os-word="name">Windows</span></span></div></div>
+      <div class="card up-card offer"><div class="up-state offer">
+        <div class="up-head"><span class="t-title pg-grow t-wrap" data-os="desktop">Повторная попытка</span><span class="t-title pg-grow t-wrap" data-os="android">Обновления</span><span class="up-badge" data-os="desktop">Ожидание</span></div>
+        <span class="t-caption t-wrap" data-os="android" data-ui-text="android.update.waiting">Загрузка приостановлена. Повторяем попытку; скачанная часть сохранена.</span>
+        <div class="up-track"><div class="up-fill" style="transform: scaleX(0.64)"></div></div>
+        <span class="t-caption t-wrap" data-os="desktop">18,4 из 28,7 МБ · <span data-ui-text="about.update.waiting.text">Загрузка приостановлена. Повторяем попытку; скачанная часть сохранена.</span></span><span class="t-caption t-wrap" data-os="android">18,4 из 28,7 МБ</span>
+
+        <div class="up-actions"><button class="btn-primary" data-os="desktop" disabled data-ui-text="about.update.waiting.button">Повторяем…</button><button class="btn-primary" data-os="android" disabled>Повторяем…</button><button class="btn-secondary" data-os="android" disabled>Проверить</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="desktop android" data-state="connected" data-caption="Файл получен · проверка перед готовностью" data-update-state="verifying">
+    <div class="pg-page-header">
+      <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
+      <span class="t-h1 pg-ellipsis">О программе</span>
+    </div>
+    <div class="pg-page" data-update-state="verifying"><div class="ab-body">
+      <div class="card ab-app"><span class="ab-logo"><i data-icon="Shield" data-detail="Mark.Ok" data-stroke="1.9" data-size="30"></i></span><div class="pg-stack pg-grow" style="margin-left: 16px; gap: 4px"><span class="t-title t-wrap">Private Gateway Client</span><span class="t-caption t-wrap">Версия 0.1.2 · <span data-os-word="name">Windows</span></span></div></div>
+      <div class="card up-card offer"><div class="up-state offer">
+        <div class="up-head"><span class="t-title pg-grow t-wrap" data-os="desktop">Проверяем файл</span><span class="t-title pg-grow t-wrap" data-os="android">Обновления</span><span class="up-badge" data-os="desktop">Проверка</span></div>
+        <span class="t-caption t-wrap" data-os="android" data-ui-text="android.update.verifying">Проверяем файл обновления…</span>
+        <div class="up-track"><div class="up-fill" style="transform: scaleX(1)"></div></div>
+        <span class="t-caption t-wrap" data-os="android">28,7 из 28,7 МБ</span>
+        <span class="t-caption t-wrap" data-os="desktop" data-ui-text="about.update.verifying.text">Файл загружен. Проверяем размер и целостность.</span>
+        <div class="up-actions"><button class="btn-primary" data-os="desktop" disabled data-ui-text="about.update.verifying.button">Проверяем…</button><button class="btn-primary" data-os="android" disabled>Проверяем…</button><button class="btn-secondary" data-os="android" disabled>Проверить</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="desktop android" data-state="blocked" data-caption="После повторных обрывов · продолжение по кнопке" data-update-state="paused">
+    <div class="pg-page-header">
+      <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
+      <span class="t-h1 pg-ellipsis">О программе</span>
+    </div>
+    <div class="pg-page" data-update-state="paused"><div class="ab-body">
+      <div class="card ab-app"><span class="ab-logo"><i data-icon="Shield" data-detail="Mark.Ok" data-stroke="1.9" data-size="30"></i></span><div class="pg-stack pg-grow" style="margin-left: 16px; gap: 4px"><span class="t-title t-wrap">Private Gateway Client</span><span class="t-caption t-wrap">Версия 0.1.2 · <span data-os-word="name">Windows</span></span></div></div>
+      <div class="card up-card offer">
+        <div class="up-state offer" data-page="saved-part">
+          <div class="up-head"><span class="t-title pg-grow t-wrap" data-os="desktop" data-ui-text="about.update.paused.title">Загрузка приостановлена</span><span class="t-title pg-grow t-wrap" data-os="android">Обновления</span><span class="up-badge" data-os="desktop" data-ui-text="about.update.badge.paused">Пауза</span></div>
+          <span class="t-caption t-wrap" data-os="android" data-ui-text="about.update.paused">Загрузка приостановлена. Скачанная часть сохранена — продолжите, когда появится связь.</span>
+          <div class="up-track"><div class="up-fill" style="transform: scaleX(0.64)"></div></div>
+          <span class="t-caption t-wrap">18,4 из 28,7 МБ</span>
+
+          <div class="up-actions"><button class="btn-primary" data-goto="resuming">Продолжить загрузку</button><button class="btn-secondary" data-os="android" data-ui-text="about.updates.check" data-toast="Проверяем обновления внутри приложения">Проверить</button></div>
+          <span class="t-caption t-danger t-wrap" data-os="desktop" data-ui-text="about.update.paused">Загрузка приостановлена. Скачанная часть сохранена — продолжите, когда появится связь.</span>
+        </div>
+        <div class="up-state offer auto" data-page="resuming" hidden>
+          <div class="up-phase load">
+            <div class="up-head"><span class="t-title pg-grow t-wrap">Загружаем 0.2.0</span><span class="up-badge">Загрузка</span></div>
+            <div class="up-track"><div class="up-fill run resume-run"></div></div>
+            <span class="t-caption t-wrap">18,4 из 28,7 МБ</span>
+            <div class="up-actions"><button class="btn-primary" disabled>Загружаем…</button></div>
+          </div>
+          <div class="up-phase done">
+            <div class="up-head"><span class="t-title pg-grow t-wrap" data-os="desktop">Обновление готово</span><span class="t-title pg-grow t-wrap" data-os="android">Обновления</span><span class="up-badge ready" data-os="desktop">Готово</span></div>
+            <div class="up-track"><div class="up-fill done" style="transform: scaleX(1)"></div></div>
+            <span class="t-caption t-wrap" data-os="desktop">Установится при перезапуске клиента.</span>
+            <span class="t-caption t-wrap" data-os="android">APK загружен. Подтвердите установку в окне Android.</span>
+            <div class="up-actions"><button class="btn-primary" data-os="desktop" data-toast="Клиент перезапустится после установки обновления">Перезапустить клиент</button><button class="btn-primary" data-os="android" data-toast="Android запросит подтверждение установки">Продолжить установку</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="desktop android" data-state="off" data-caption="После запуска приложения · незавершенная загрузка" data-update-state="restored-part">
+    <div class="pg-page-header">
+      <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
+      <span class="t-h1 pg-ellipsis">О программе</span>
+    </div>
+    <div class="pg-page" data-update-state="restored-part"><div class="ab-body">
+      <div class="card ab-app"><span class="ab-logo"><i data-icon="Shield" data-detail="Mark.Ok" data-stroke="1.9" data-size="30"></i></span><div class="pg-stack pg-grow" style="margin-left: 16px; gap: 4px"><span class="t-title t-wrap">Private Gateway Client</span><span class="t-caption t-wrap">Версия 0.1.2 · <span data-os-word="name">Windows</span></span></div></div>
+      <div class="card up-card offer"><div class="up-state offer">
+        <div class="up-head"><span class="t-title pg-grow t-wrap" data-os="desktop" data-ui-text="about.update.paused.title">Загрузка приостановлена</span><span class="t-title pg-grow t-wrap" data-os="android">Обновления</span><span class="up-badge" data-os="desktop" data-ui-text="about.update.badge.paused">Пауза</span></div>
+        <span class="t-caption t-wrap" data-os="android" data-ui-text="about.update.paused">Загрузка приостановлена. Скачанная часть сохранена — продолжите, когда появится связь.</span>
+          <div class="up-track"><div class="up-fill" style="transform: scaleX(0.64)"></div></div>
+        <span class="t-caption t-wrap">18,4 из 28,7 МБ</span>
+        <div class="up-actions"><button class="btn-primary" data-toast="Загрузка продолжится с сохраненного места, когда появится связь">Продолжить загрузку</button><button class="btn-secondary" data-os="android" data-ui-text="about.updates.check" data-toast="Проверяем обновления внутри приложения">Проверить</button></div>
+          <span class="t-caption t-danger t-wrap" data-os="desktop" data-ui-text="about.update.paused">Загрузка приостановлена. Скачанная часть сохранена — продолжите, когда появится связь.</span>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="desktop" data-state="off" data-caption="После запуска приложения · проверенный пакет готов без сети" data-update-state="restored-ready">
+    <div class="pg-page-header">
+      <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
+      <span class="t-h1 pg-ellipsis">О программе</span>
+    </div>
+    <div class="pg-page" data-update-state="restored-ready"><div class="ab-body">
+      <div class="card ab-app"><span class="ab-logo"><i data-icon="Shield" data-detail="Mark.Ok" data-stroke="1.9" data-size="30"></i></span><div class="pg-stack pg-grow" style="margin-left: 16px; gap: 4px"><span class="t-title t-wrap">Private Gateway Client</span><span class="t-caption t-wrap">Версия 0.1.2 · <span data-os-word="name">Windows</span></span></div></div>
+      <div class="card up-card ready"><div class="up-state ready">
+        <div class="up-head"><span class="t-title pg-grow t-wrap">Обновление готово</span><span class="up-badge ready">Готово</span></div>
+        <div class="up-track"><div class="up-fill done" style="transform: scaleX(1)"></div></div>
+        <span class="t-caption t-wrap">Установится при перезапуске клиента; блок при обрыве не выпустит трафик мимо VPN, пока служба меняется.</span>
+        <div class="up-actions"><button class="btn-primary" data-toast="Установка использует уже проверенный пакет">Перезапустить клиент</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="android" data-state="off" data-caption="Android · APK проверен, требуется подтверждение системы" data-update-state="android-confirmation">
+    <div class="pg-page-header">
+      <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
+      <span class="t-h1 pg-ellipsis">О программе</span>
+    </div>
+    <div class="pg-page" data-update-state="android-confirmation"><div class="ab-body">
+      <div class="card ab-app"><span class="ab-logo"><i data-icon="Shield" data-detail="Mark.Ok" data-stroke="1.9" data-size="30"></i></span><div class="pg-stack pg-grow" style="margin-left: 16px; gap: 4px"><span class="t-title t-wrap">Private Gateway Client</span><span class="t-caption t-wrap">Версия 0.1.2 · <span data-os-word="name">Windows</span></span></div></div>
+      <div class="card up-card ready"><div class="up-state ready">
+        <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
+        <div class="up-track"><div class="up-fill done" style="transform: scaleX(1)"></div></div>
+        <span class="t-caption t-wrap">APK загружен. Подтвердите установку в окне Android.</span>
+        <div class="up-actions"><button class="btn-primary" data-toast="Android запросит подтверждение установки без повторного скачивания APK">Продолжить установку</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="android" data-state="off" data-caption="Android · после запуска проверенный APK готов без сети" data-update-state="android-restored-ready">
+    <div class="pg-page-header"><button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button><span class="t-h1 pg-ellipsis">О программе</span></div>
+    <div class="pg-page" data-update-state="android-restored-ready"><div class="ab-body">
+      <div class="card up-card ready"><div class="up-state ready">
+        <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
+        <div class="up-track"><div class="up-fill done" style="transform: scaleX(1)"></div></div>
+        <span class="t-caption t-wrap" data-ui-text="android.update.ready">Обновление загружено и проверено</span>
+        <div class="up-actions"><button class="btn-primary" data-ui-text="android.update.installReady" data-toast="Проверенный APK будет передан Android; подтвердите установку в системном окне">Установить обновление</button><button class="btn-secondary" data-toast="Проверяем доступность новых версий">Проверить</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
   <!-- ===================== Загрузка без включенного VPN ===================== -->
-  <section class="pg-screen" data-os="windows linux android" data-state="off" data-caption="Загрузка без VPN: только объем файла">
+  <section class="pg-screen" data-os="desktop android" data-state="off" data-caption="Загрузка без VPN: только объем файла">
     <div class="pg-page-header">
       <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
       <span class="t-h1 pg-ellipsis">О программе</span>
@@ -505,7 +660,7 @@
   </section>
 
   <!-- ===================== Загрузка ===================== -->
-  <section class="pg-screen" data-os="windows linux" data-state="connected" data-caption="Загрузка: VPN продолжает работать">
+  <section class="pg-screen" data-os="desktop" data-state="connected" data-caption="Загрузка: VPN продолжает работать">
     <div class="pg-page-header">
       <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
       <span class="t-h1 pg-ellipsis">О программе</span>
@@ -550,7 +705,7 @@
           <div class="divider" data-os="desktop"></div>
           <div class="ab-comp" data-os="desktop"><span class="t-strong">Hysteria2, TUIC</span><span class="ab-value">sing-box 1.14.3</span></div>
           <div class="divider"></div>
-          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="desktop">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
+          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="windows">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="macos linux">sing-box 1.14.3 · встроен в ОС</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
           </div>
         </div>
 
@@ -633,7 +788,7 @@
   </section>
 
   <!-- ===================== Готово ===================== -->
-  <section class="pg-screen" data-os="windows linux" data-state="connected" data-caption="Обновление готово: установится при перезапуске">
+  <section class="pg-screen" data-os="desktop" data-state="connected" data-caption="Обновление готово: установится при перезапуске">
     <div class="pg-page-header">
       <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
       <span class="t-h1 pg-ellipsis">О программе</span>
@@ -685,7 +840,7 @@
           <div class="divider" data-os="desktop"></div>
           <div class="ab-comp" data-os="desktop"><span class="t-strong">Hysteria2, TUIC</span><span class="ab-value">sing-box 1.14.3</span></div>
           <div class="divider"></div>
-          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="desktop">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
+          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="windows">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="macos linux">sing-box 1.14.3 · встроен в ОС</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
           </div>
         </div>
 
@@ -768,7 +923,7 @@
   </section>
 
   <!-- ===================== Откат ===================== -->
-  <section class="pg-screen" data-os="windows linux" data-state="connected" data-caption="После обновления: можно откатить на 0.1.2">
+  <section class="pg-screen" data-os="desktop" data-state="connected" data-caption="После обновления: можно откатить на 0.1.2">
     <div class="pg-page-header">
       <button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button>
       <span class="t-h1 pg-ellipsis">О программе</span>
@@ -832,7 +987,7 @@
           <div class="divider" data-os="desktop"></div>
           <div class="ab-comp" data-os="desktop"><span class="t-strong">Hysteria2, TUIC</span><span class="ab-value">sing-box 1.14.3</span></div>
           <div class="divider"></div>
-          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="desktop">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
+          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="windows">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="macos linux">sing-box 1.14.3 · встроен в ОС</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
           </div>
         </div>
 
@@ -1002,7 +1157,7 @@
           <div class="divider" data-os="desktop"></div>
           <div class="ab-comp" data-os="desktop"><span class="t-strong">Hysteria2, TUIC</span><span class="ab-value">sing-box 1.14.3</span></div>
           <div class="divider"></div>
-          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="desktop">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
+          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="windows">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="macos linux">sing-box 1.14.3 · встроен в ОС</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
           </div>
         </div>
 
@@ -1128,7 +1283,7 @@
           <div class="divider" data-os="desktop"></div>
           <div class="ab-comp" data-os="desktop"><span class="t-strong">Hysteria2, TUIC</span><span class="ab-value">sing-box 1.14.3</span></div>
           <div class="divider"></div>
-          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="desktop">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
+          <div class="ab-comp"><span class="t-strong">TUN-драйвер</span><span class="ab-value" data-os="windows">sing-box 1.14.3 · Wintun в составе sing-box</span><span class="ab-value" data-os="macos linux">sing-box 1.14.3 · встроен в ОС</span><span class="ab-value" data-os="phone">встроен в ОС</span></div>
           </div>
         </div>
 

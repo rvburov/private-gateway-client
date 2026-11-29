@@ -6,7 +6,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 built=$(cat "$root/ios/Frameworks/LibXray.version" 2> /dev/null || true)
-if [ ! -d "$root/ios/Frameworks/LibXray.xcframework" ] || [ "$built" != "$(tr -d '[:space:]' < "$root/android/libxray.version")" ]; then
+if [ ! -d "$root/ios/Frameworks/LibXray.xcframework" ] || [ "$built" != "$(python3 "$root/scripts/patch-libxray.py" --identity)" ]; then
   "$root/scripts/get-libxray-ios.sh"
 fi
 

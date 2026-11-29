@@ -78,7 +78,7 @@
   зашифрованных записей и отложенной очистки, состояние общего ключа; его экспорт не читает секреты и не запрашивает пароль.
   В отчете всех платформ — раздел DNS (выбор, вид своего адреса без него самого, FakeDNS, локальная сеть) и «Ошибки и
   предупреждения» журнала одной строкой с числом повторов (на телефонах — с решения 750).
-  Ниже — «Задержка» (сюда ведет плитка «Пинг» главного экрана),
+  На десктопе «Через сервер» сопоставим с главной и ручным списком; время нового соединения показано отдельно. На iOS главная обновляет такой же вид HTTP-замера примерно раз в 15 секунд. На Android главная использует последний ручной прогретый замер профиля из списка, а «Через сервер» — отдельную HTTP-проверку. Точное равенство чисел разных моментов не обещается. Текущие предупреждения и прежняя история разделяются в отчете. Ниже — «Задержка» (сюда ведет плитка «Пинг» главного экрана),
   «Что на этом компьютере может мешать» («Исправить» убирает переменную пользователя), сетевой инспектор, «Лаборатория» и журнал
   службы: новые записи сверху, адреса и секреты — звездочками. Экраны: результаты проверок, идет проверка, блокировка, защита выключена
   и найдено, что мешает. На десктопе строка DNS отдельно показывает прямой ответ, отсутствие ответа, недоступную пробу и тайм-аут. Ошибка отдельной пробы не скрывает известные состояния службы, ядра и блока; только неудачная строка остается без результата. Смена подключения делает прежнее измерение неактуальным. В «До и после VPN» неизмеренный IPv6 также не означает, что он закрыт.</p>
@@ -153,7 +153,7 @@
         <div class="sec-head"><span class="t-overline pg-grow">Задержка</span><button class="btn-link" data-toast="Меряем до сервера, через сервер и новое соединение — по три раза…">Обновить</button></div>
         <div class="card check-card" aria-label="Задержка">
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">До сервера</span><span class="t-caption t-wrap">прямое соединение с сервером — один круг по сети</span></span><span class="t-title delay-value">38 мс</span></div>
-            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap">запрос по открытому соединению — это «Пинг» на главной</span></span><span class="t-title delay-value">42 мс</span></div>
+            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap" data-os="desktop">запрос по открытому соединению — это «Пинг» на главной</span><span class="t-caption t-wrap" data-os="phone" data-ui-text="diag.delay.through.mobile.text">запрос по открытому соединению</span></span><span class="t-title delay-value">42 мс</span></div>
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Новое соединение</span><span class="t-caption t-wrap">так открывается каждый новый сайт</span></span><span class="t-title delay-value">160 мс</span></div>
             <span class="t-caption delay-updated">Обновлено 15:42:12</span>
         </div>
@@ -302,7 +302,7 @@
         <div class="sec-head"><span class="t-overline pg-grow">Задержка</span><button class="btn-link" data-toast="Меряем до сервера, через сервер и новое соединение — по три раза…">Обновить</button></div>
         <div class="card check-card" aria-label="Задержка">
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">До сервера</span><span class="t-caption t-wrap">прямое соединение с сервером — один круг по сети</span></span><span class="t-title delay-value">—</span></div>
-            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap">запрос по открытому соединению — это «Пинг» на главной</span></span><span class="t-title delay-value">—</span></div>
+            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap" data-os="desktop">запрос по открытому соединению — это «Пинг» на главной</span><span class="t-caption t-wrap" data-os="phone" data-ui-text="diag.delay.through.mobile.text">запрос по открытому соединению</span></span><span class="t-title delay-value">—</span></div>
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Новое соединение</span><span class="t-caption t-wrap">так открывается каждый новый сайт</span></span><span class="t-title delay-value">—</span></div>
             <span class="t-caption t-wrap delay-note">Меряем до сервера, через сервер и новое соединение — по три раза…</span>
             <span class="t-caption delay-updated"></span>
@@ -456,7 +456,7 @@
         <div class="sec-head"><span class="t-overline pg-grow">Задержка</span><button class="btn-link" data-toast="Меряем до сервера, через сервер и новое соединение — по три раза…">Обновить</button></div>
         <div class="card check-card" aria-label="Задержка">
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">До сервера</span><span class="t-caption t-wrap">прямое соединение с сервером — один круг по сети</span></span><span class="t-title delay-value">—</span></div>
-            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap">запрос по открытому соединению — это «Пинг» на главной</span></span><span class="t-title delay-value">—</span></div>
+            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap" data-os="desktop">запрос по открытому соединению — это «Пинг» на главной</span><span class="t-caption t-wrap" data-os="phone" data-ui-text="diag.delay.through.mobile.text">запрос по открытому соединению</span></span><span class="t-title delay-value">—</span></div>
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Новое соединение</span><span class="t-caption t-wrap">так открывается каждый новый сайт</span></span><span class="t-title delay-value">—</span></div>
             <span class="t-caption t-wrap delay-note">Подключитесь — задержка меряется через сервер</span>
             <span class="t-caption delay-updated"></span>
@@ -611,7 +611,7 @@
         <div class="sec-head"><span class="t-overline pg-grow">Задержка</span><button class="btn-link" data-toast="Меряем до сервера, через сервер и новое соединение — по три раза…">Обновить</button></div>
         <div class="card check-card" aria-label="Задержка">
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">До сервера</span><span class="t-caption t-wrap">прямое соединение с сервером — один круг по сети</span></span><span class="t-title delay-value">—</span></div>
-            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap">запрос по открытому соединению — это «Пинг» на главной</span></span><span class="t-title delay-value">—</span></div>
+            <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Через сервер</span><span class="t-caption t-wrap" data-os="desktop">запрос по открытому соединению — это «Пинг» на главной</span><span class="t-caption t-wrap" data-os="phone" data-ui-text="diag.delay.through.mobile.text">запрос по открытому соединению</span></span><span class="t-title delay-value">—</span></div>
             <div class="delay-row"><span class="pg-stack pg-gap-2 pg-grow"><span class="t-strong">Новое соединение</span><span class="t-caption t-wrap">так открывается каждый новый сайт</span></span><span class="t-title delay-value">—</span></div>
             <span class="t-caption t-wrap delay-note">Подключитесь — задержка меряется через сервер</span>
             <span class="t-caption delay-updated"></span>

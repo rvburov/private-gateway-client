@@ -196,7 +196,7 @@ var updateKind = UpdateInstaller.ForThisMachine(installedService: !user && Optio
 using var updateHttp = UpdateInstaller.CreateHttp();
 var updates = new UpdateChecker(UpdateChecker.EmbeddedKeys(), ServiceVersion.Current, UpdateChecker.LoadBucket(state), time, journal,
     VersionHistory.Record(state, ServiceVersion.Current), updateKind?.Asset, policies: new UpdatePolicyHistory(state));
-var installer = new UpdateInstaller(updateHttp, Path.Combine(state, "updates"), updateKind, journal);
+using var installer = new UpdateInstaller(updateHttp, Path.Combine(state, "updates"), updateKind, journal);
 await using var app = IpcServer.Build(new IpcOptions(endpoint, owner, ownerSid, Option("--service-name")), gateway, journal, ServiceHost.Info(xray, singBox), updates,
     installer);
 journal.Add(JournalLevel.Info, "service", $"Служба {ServiceVersion.Current} слушает IPC" + (user ? " (пользователь, только прокси)" : string.Empty));

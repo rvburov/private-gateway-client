@@ -19,6 +19,9 @@ trap 'rm -rf "$tmp"' EXIT
 git init -q "$tmp/src"
 git -C "$tmp/src" fetch -q --depth 1 https://github.com/XTLS/libXray "$commit"
 git -C "$tmp/src" -c advice.detachedHead=false checkout -q FETCH_HEAD
+python3 "$root/scripts/patch-libxray.py" "$tmp/src"
+# Проверка вызова через настоящее ядро и всех фаз HTTP выполняется до упаковки AAR.
+(cd "$tmp/src" && go test -p 2 -ldflags=-checklinkname=0 ./xray -run '^TestPrivateGateway' -count=1)
 
 # gomobile и gobind — той же версии, что в go.mod libXray, а не «последней»: сборка повторяется.
 mobile=$(awk '$1 == "golang.org/x/mobile" { print $2 }' "$tmp/src/go.mod")

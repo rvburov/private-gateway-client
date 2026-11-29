@@ -1,12 +1,16 @@
 using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text.Json;
 using PrivateGateway.Client.Core;
 using PrivateGateway.Client.Core.Account;
 using PrivateGateway.Client.Core.Settings;
 using PrivateGateway.Client.Core.Updates;
 
 namespace PrivateGateway.Client.Service.Updates;
+
+/// <summary>Отказ подготовки содержит только безопасное пояснение, без путей и билетов.</summary>
+public sealed class UpdateDownloadRefusedException(string message) : IOException(message);
 
 /// <summary>
 /// Проверка обновлений для окна (CheckForUpdate) по ленте сайта: ее берет окно своим входом в аккаунт и передает как есть
@@ -37,6 +41,25 @@ public sealed class UpdateChecker(
     private readonly UpdatePolicyHistory _policies = policies ?? new();
     private Last? _last;
     private string? _rollbackProblem;
+    private readonly Dictionary<string, ReleaseEntry> _proofs = new(StringComparer.Ordinal);
+    private UpdateManifest? _pending;
+
+    public UpdateManifest? Pending => _pending;
+
+    /// <summary>Проверить разрешение еще раз: известный новый стоп-кран действует и на уже скачанный пакет.</summary>
+    public UpdateManifest? Authorized(string version)
+    {
+        lock (_gate)
+        {
+            if (!_proofs.TryGetValue(version, out var proof) || proof.Manifest is null || proof.Signature is null)
+            {
+                return null;
+            }
+
+            return VerifyPending(new SavedDownload(current, proof.Version, proof.Channel, proof.Manifest, proof.Signature,
+                _last?.Rollback?.Version == version || (_pending?.Version == version && SemVer.Compare(version, current) < 0)));
+        }
+    }
 
     /// <summary>Номер установки для раскатки, 0–99.</summary>
     public int Bucket => bucket;
@@ -148,9 +171,110 @@ public sealed class UpdateChecker(
             }
 
             _last = new Last(offer, search.Manifest, rollback);
+            RememberProof(releases, search.Manifest);
+            RememberProof(releases, rollback);
             return offer;
         }
     }
+
+    /// <summary>Запоминается только уже разрешенная пользователем задача, без URL, билетов или токена аккаунта.</summary>
+    public void RememberDownload(string version, string folder)
+    {
+        lock (_gate)
+        {
+            if (!_proofs.TryGetValue(version, out var proof) || proof.Manifest is null || proof.Signature is null)
+            {
+                throw new UpdateDownloadRefusedException("сначала проверьте подписанное обновление");
+            }
+
+            var saved = new SavedDownload(current, proof.Version, proof.Channel, proof.Manifest, proof.Signature,
+                _last?.Rollback?.Version == version || (_pending?.Version == version && SemVer.Compare(version, current) < 0));
+            var manifest = VerifyPending(saved) ?? throw new UpdateDownloadRefusedException("сохраненное обновление больше не разрешено — проверьте обновления");
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, "pending-update.json");
+            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(saved));
+            File.Move(path + ".tmp", path, overwrite: true);
+            _pending = manifest;
+        }
+    }
+
+    /// <summary>Восстановить принятую ранее задачу. Подпись и история стоп-крана проверяются заново без сети.</summary>
+    public Core.Updates.PendingUpdate? RestoreDownload(UpdateInstaller installer)
+    {
+        ArgumentNullException.ThrowIfNull(installer);
+        lock (_gate)
+        {
+            var path = Path.Combine(installer.StateFolder, "pending-update.json");
+            try
+            {
+                if (!File.Exists(path) || new FileInfo(path).Length > ReleaseEntry.MaxFeedBytes)
+                {
+                    return null;
+                }
+
+                var saved = JsonSerializer.Deserialize<SavedDownload>(File.ReadAllText(path));
+                if (saved is null || VerifyPending(saved) is not { } manifest || installer.Inspect(manifest) is not { } progress)
+                {
+                    return null;
+                }
+
+                _pending = manifest;
+                _proofs[manifest.Version] = new ReleaseEntry(manifest.Version, manifest.Channel, saved.Manifest, saved.Signature,
+                    new Dictionary<string, Uri>());
+                var offer = UpdateOffer.Found(manifest, time.GetUtcNow()) with
+                {
+                    Installable = installer.Kind is not null,
+                    Rollback = saved.Rollback ? manifest.Version : null,
+                };
+                return new Core.Updates.PendingUpdate(offer, progress);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or FormatException or ArgumentException)
+            {
+                journal.Add(JournalLevel.Warning, "update", "Сохраненная задача обновления недоступна или не подтверждена — рабочая версия сохранена");
+                return null;
+            }
+        }
+    }
+
+    private void RememberProof(IReadOnlyList<ReleaseEntry> releases, UpdateManifest? manifest)
+    {
+        if (manifest is null)
+        {
+            return;
+        }
+
+        foreach (var release in releases.Where(r => r.Version == manifest.Version))
+        {
+            var verified = UpdateFinder.Release([release], keys, manifest.Version, _policies.Accept).Manifest;
+            if (verified?.Revision == manifest.Revision)
+            {
+                // Files содержат временные билеты: в долговечный снимок они никогда не записываются.
+                _proofs[manifest.Version] = release with { Files = new Dictionary<string, Uri>() };
+                return;
+            }
+        }
+    }
+
+    private UpdateManifest? VerifyPending(SavedDownload saved)
+    {
+        if (saved.SourceVersion != current || !SemVer.IsValid(saved.Version) || saved.Manifest is null || saved.Signature is null
+            || saved.Manifest.Length > UpdateManifest.MaxBytes || saved.Signature.Length > ReleaseEntry.MaxSignature)
+        {
+            return null;
+        }
+
+        var release = new ReleaseEntry(saved.Version, saved.Channel, saved.Manifest, saved.Signature, new Dictionary<string, Uri>());
+        var manifest = UpdateFinder.Release([release], keys, saved.Version, _policies.Accept).Manifest;
+        if (manifest is null || asset is null || !manifest.Assets.ContainsKey(asset)
+            || (saved.Rollback ? history?.Previous != manifest.Version : SemVer.Compare(manifest.Version, current) <= 0 || bucket >= manifest.Rollout))
+        {
+            return null;
+        }
+
+        return manifest;
+    }
+
+    private sealed record SavedDownload(string SourceVersion, string Version, UpdateChannel Channel, byte[] Manifest, string Signature, bool Rollback);
 
     /// <summary>
     /// Ссылка-билет на файл <paramref name="kind"/> (<see cref="UpdateKind.Asset"/>) версии <paramref name="version"/> из
@@ -160,6 +284,14 @@ public sealed class UpdateChecker(
     /// манифест не остановлен: стоп-кран (доля 0) действует и между проверкой и загрузкой.
     /// </summary>
     public Uri? Link(string version, string kind, ReadOnlySpan<byte> feed)
+    {
+        lock (_gate)
+        {
+            return LinkCore(version, kind, feed);
+        }
+    }
+
+    private Uri? LinkCore(string version, string kind, ReadOnlySpan<byte> feed)
     {
         ArgumentNullException.ThrowIfNull(version);
         ArgumentNullException.ThrowIfNull(kind);
@@ -179,6 +311,17 @@ public sealed class UpdateChecker(
                 }
                 else if (releases.FirstOrDefault(r => r.Version == version)?.Files.GetValueOrDefault(kind) is { } url)
                 {
+                    var refreshed = UpdateFinder.Release(releases, keys, version, _policies.Accept).Manifest;
+                    RememberProof(releases, refreshed);
+                    if (refreshed is not null && _last is { } last)
+                    {
+                        _last = last with
+                        {
+                            Manifest = last.Manifest?.Version == version ? refreshed : last.Manifest,
+                            Rollback = last.Rollback?.Version == version ? refreshed : last.Rollback,
+                        };
+                    }
+
                     return url;
                 }
                 else

@@ -59,6 +59,8 @@ struct HomeFacts: Equatable {
     var ip = WebIp()
     /// Скорость по счетчикам интерфейса туннеля; nil — счетчиков нет.
     var speed: TunnelSpeed?
+    /// Живой прогретый HTTP текущего подключения, отдельно от ручного замера списка.
+    var activePing: Int?
     /// Пауза для входа в Wi-Fi: до какого времени (решение 557); nil — паузы нет.
     var paused: Date?
 
@@ -328,12 +330,12 @@ struct SpeedLook: Equatable {
     let down: String
     let up: String
 
-    static func of(_ state: TunnelState, home: HomeState, speed: TunnelSpeed?, _ texts: PgTexts) -> SpeedLook {
+    static func of(_ state: TunnelState, home: HomeState, speed: TunnelSpeed?, _ texts: PgTexts, activePing: Int? = nil) -> SpeedLook {
         guard state == .connected else {
             return SpeedLook(ping: WebIpLook.placeholder, down: WebIpLook.placeholder, up: WebIpLook.placeholder)
         }
 
-        let ping = home.inUse?.latency?.ms.map(String.init) ?? WebIpLook.placeholder
+        let ping = activePing.map(String.init) ?? WebIpLook.placeholder
         guard let speed else {
             return SpeedLook(ping: ping, down: WebIpLook.placeholder, up: WebIpLook.placeholder)
         }

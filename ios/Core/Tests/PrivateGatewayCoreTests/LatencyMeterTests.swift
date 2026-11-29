@@ -230,6 +230,59 @@ final class LatencyMeterTests: XCTestCase {
         XCTAssertTrue(supported.allSatisfy { measured[$0] ?? nil == nil })
         XCTAssertEqual(seen.values, [0], "разрешен только предварительный итог неподдерживаемых профилей")
     }
+
+    func testCancelledNativeChunkCannotOverwriteTheLastManualResults() async throws {
+        let (supported, _) = try await fill()
+        let previous = Dictionary(uniqueKeysWithValues: supported.map { ($0, Latency.of(99)) })
+        try await servers.setLatency(previous)
+        core.hold()
+        let seen = Seen()
+        let shared = meter
+        let first = Task { await shared.measure(results: { measured in seen.add(measured.values.filter { $0.ms != nil }.count) }) }
+        for _ in 0..<500 where !core.waits {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertTrue(core.waits, "нативная проба началась")
+        first.cancel()
+        core.release()
+        let result = await first.value
+        XCTAssertEqual(result, .busy)
+        XCTAssertEqual(core.calls, [5], "после отмены следующая порция не запускается")
+        let measured = try await latencies()
+        XCTAssertTrue(supported.allSatisfy { measured[$0]??.ms == 99 }, "отмена сохраняет прежнюю ручную историю")
+        XCTAssertEqual(seen.values, [0], "поздний ответ отмененной порции не попадает в окно")
+        let measuring = await meter.measuring
+        XCTAssertFalse(measuring)
+    }
+
+    func testAlreadyCancelledMeasurementDoesNotChangeStorageOrStartTheCore() async throws {
+        _ = try await fill()
+        let shared = meter
+        let first = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await shared.measure()
+        }
+        let result = await first.value
+        XCTAssertEqual(result, .busy)
+        XCTAssertTrue(core.calls.isEmpty)
+        let measured = try await latencies()
+        XCTAssertTrue(measured.values.allSatisfy { $0 == nil }, "даже неподдерживаемые профили не переписываются отмененной серией")
+    }
+
+    func testACancelledStoreWriteCannotReplaceManualHistory() async throws {
+        let (supported, _) = try await fill()
+        try await servers.setLatency(Dictionary(uniqueKeysWithValues: supported.map { ($0, Latency.of(99)) }))
+        let shared = servers
+        let next = Dictionary(uniqueKeysWithValues: supported.map { ($0, Latency.of(1)) })
+        let write = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await shared.setLatency(next)
+        }
+        try await write.value
+        let measured = try await latencies()
+        XCTAssertTrue(supported.allSatisfy { measured[$0]??.ms == 99 }, "отмененная запись в очереди хранилища не меняет историю")
+    }
 }
 
 /// Что видело окно после порций.
