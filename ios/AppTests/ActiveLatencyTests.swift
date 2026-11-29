@@ -5,10 +5,16 @@ import XCTest
 
 final class ActiveLatencyTests: XCTestCase {
     @MainActor
-    func testIneligibleContextsNeverStartANetworkMeasurement() async {
+    func testIneligibleContextsNeverStartANetworkMeasurement() async throws {
         let answers = PendingLatency()
         let meter = ActiveLatencyMeter(measure: { await answers.next() })
-        await meter.watch(context: nil)
+        let task = Task {
+            await meter.watch(context: nil)
+            answers.complete("hidden")
+        }
+        defer { task.cancel(); answers.finish() }
+        try await wait { answers.endedTasks.contains("hidden") }
+        await task.value
         XCTAssertEqual(answers.count, 0)
         XCTAssertNil(meter.milliseconds)
 
@@ -35,19 +41,31 @@ final class ActiveLatencyTests: XCTestCase {
         let answers = PendingLatency()
         let pause = FirstPause()
         let meter = ActiveLatencyMeter(measure: { await answers.next() }, pause: { try await pause.wait() })
-        let first = Task { await meter.watch(context: "old") }
+        let first = Task {
+            await meter.watch(context: "old")
+            answers.complete("old")
+        }
+        defer { first.cancel(); answers.finish() }
         try await wait { answers.count == 1 }
-        let next = Task { await meter.watch(context: "new") }
+        let next = Task {
+            await meter.watch(context: "new")
+            answers.complete("new")
+        }
+        defer { next.cancel(); answers.finish() }
         try await wait { answers.count == 2 }
         answers.answer(1, 23)
         try await wait { meter.milliseconds == 23 }
+        try await wait { pause.entered }
         XCTAssertEqual(meter.value(for: "new"), 23)
         XCTAssertNil(meter.value(for: "old"), "в новом кадре прежнее подключение не получает чужой замер")
         XCTAssertNil(meter.value(for: nil))
         answers.answer(0, 999)
+        try await wait { answers.endedTasks.contains("old") }
         await first.value
         XCTAssertEqual(meter.milliseconds, 23, "поздний ответ и уборка старой задачи не затирают новый пинг")
         next.cancel()
+        answers.finish()
+        try await wait { answers.endedTasks.contains("new") }
         await next.value
         XCTAssertNil(meter.milliseconds)
     }
@@ -59,10 +77,16 @@ final class ActiveLatencyTests: XCTestCase {
         var published: [Int] = []
         let observation = meter.$milliseconds.compactMap { $0 }.sink { published.append($0) }
         defer { observation.cancel() }
-        let task = Task { await meter.watch(context: "a") }
+        let task = Task {
+            await meter.watch(context: "a")
+            answers.complete("a")
+        }
+        defer { task.cancel(); answers.finish() }
         try await wait { answers.count == 1 }
         task.cancel()
         answers.answer(0, 99)
+        answers.finish()
+        try await wait { answers.endedTasks.contains("a") }
         await task.value
         XCTAssertNil(meter.milliseconds)
         XCTAssertTrue(published.isEmpty, "отмененный ответ не публикуется даже на короткое время перед уборкой")
@@ -82,7 +106,10 @@ final class ActiveLatencyTests: XCTestCase {
         for _ in 0..<500 where !condition() {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertTrue(condition(), "задача должна дойти до контрольной точки")
+        guard condition() else {
+            XCTFail("задача должна дойти до контрольной точки за ограниченный срок")
+            throw WaitFailure.timedOut
+        }
     }
 }
 
@@ -90,9 +117,12 @@ final class ActiveLatencyTests: XCTestCase {
 @MainActor
 private final class PendingLatency {
     private var answers: [Int: CheckedContinuation<Int?, Never>] = [:]
+    private var closed = false
     private(set) var count = 0
+    private(set) var endedTasks: Set<String> = []
 
     func next() async -> Int? {
+        guard !closed else { return nil }
         let index = count
         count += 1
         return await withCheckedContinuation { answers[index] = $0 }
@@ -101,14 +131,31 @@ private final class PendingLatency {
     func answer(_ index: Int, _ value: Int?) {
         answers.removeValue(forKey: index)?.resume(returning: value)
     }
+
+    func complete(_ task: String) { endedTasks.insert(task) }
+
+    /// Даже при провале проверки удерживаемые fake-ответы отпускаются, а новые больше не зависают.
+    func finish() {
+        closed = true
+        let pending = Array(answers.values)
+        answers = [:]
+        for continuation in pending { continuation.resume(returning: nil) }
+    }
 }
 
+private enum WaitFailure: Error { case timedOut }
+
 /// Первый проход ждет отмены; ошибочно продолжившаяся старая задача не задерживает проверку на минуту.
-private actor FirstPause {
+@MainActor
+private final class FirstPause {
     private var count = 0
+    private(set) var entered = false
 
     func wait() async throws {
         count += 1
-        if count == 1 { try await Task.sleep(nanoseconds: 60_000_000_000) }
+        if count == 1 {
+            entered = true
+            try await Task.sleep(nanoseconds: 60_000_000_000)
+        }
     }
 }
