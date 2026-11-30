@@ -349,3 +349,17 @@ Paint требует принудительного кадра. Собствен
   проверен перед выбором стендов: доступны стабильные x86_64-образы API 28–36, 36.1 и 37.0.
   Данные каталога используются для точных путей SDK; код из него не переносится. Возможность отдельного
   выбора платформы и образа проверена в уже закрепленном [android-emulator-runner](https://github.com/ReactiveCircus/android-emulator-runner/tree/a421e43855164a8197daf9d8d40fe71c6996bb0d).
+- Проверены фактические `build.prop` образов 36.1 r04 и 37.0 r08 ограниченными HTTP Range-запросами,
+  с CRC ZIP и SHA-256 полученных частей. Оба используют `ro.build.version.sdk_full`, без свойства
+  `sdk_minor`. Это соответствует [Build.java Android 16 QPR2](https://android.googlesource.com/platform/frameworks/base/+/45034f0663f960d9ee5fb0a101a4732b71f6e2f4/core/java/android/os/Build.java),
+  Apache-2.0; актуальная ветка AOSP имеет другую схему. Код не переносится: собственный контроллер
+  принимает подтвержденные варианты и отвергает конфликтующие свойства или подмену базовым API 36.
+- Прочитан [клиент ADB](https://android.googlesource.com/platform/packages/modules/adb/+/7c2fd99d6ec7e0d2d977ba03cecc82375af1baad/client/commandline.cpp),
+  Apache-2.0: `exec-in` не подтверждает удаленный код завершения записи; shell v2 передает отдельное
+  завершение stdin и получает итог процесса. Используются готовые команды SDK, без переноса реализации.
+  Собственный стенд выбирает `shell -T -e none` и подтверждает размер и SHA-256 файлов на устройстве.
+- Для устойчивости сетевого теста прочитан [sniffer Xray 26.10.21](https://github.com/XTLS/Xray-core/blob/1b1647cd9ddf0abc34b981d4611fc03bcac1ca74/app/dispatcher/default.go#L391),
+  [MPL-2.0](https://github.com/XTLS/Xray-core/blob/1b1647cd9ddf0abc34b981d4611fc03bcac1ca74/LICENSE):
+  первые данные ограничены 200 мс. Реализация не переносится и не меняется. Собственный тест заранее
+  получает настоящий ClientHello от SslStream, затем сразу передает его через SOCKS; контроль с 350 мс
+  воспроизвел потерю домена при позднем пакете. Это не устанавливает фактическую задержку прежнего Windows-сбоя.

@@ -45,21 +45,31 @@ def checked_source(expected: str, root: Path | None = None):
 
 
 def checked_android_api(actual: int, expected: int):
-    require(actual == expected and 28 <= actual <= 37, "Unexpected Android API")
+    require(actual == expected and 28 <= actual <= 37, f"Unexpected Android API: actual={actual}, expected={expected}")
     return actual
 
 
-def checked_android_image(api: int, minor_property: str, image: str):
-    require(image in SUPPORTED_IMAGES, "Unsupported Android system image")
+def checked_android_image(api: int, minor_property: str, image: str, full_property: str = ""):
+    observed = f"image={image!r}, runtime_api={api}, raw_sdk_minor={minor_property!r}, raw_sdk_full={full_property!r}"
+    require(image in SUPPORTED_IMAGES, "Unsupported Android system image: " + observed)
     image_api, image_minor = SUPPORTED_IMAGES[image]
-    require(api == image_api, "Android image and runtime API differ")
-    # SDK_INT_FULL в AOSP Build.java использует эти два свойства. Старые образы могут не иметь sdk_minor;
-    # образ QPR обязан сообщить свой minor, чтобы вместо него повторно не проверялся базовый Android 16.
-    require(not minor_property or re.fullmatch(r"\d+", minor_property), "Invalid Android SDK minor property")
+    identity = observed + f", expected_api={image_api}, expected_minor={image_minor}"
+    require(api == image_api, "Android image and runtime API differ: " + identity)
+    # Android 16 QPR читает sdk_full, а новая ветка AOSP читает sdk и sdk_minor.
+    # Проверяем оба формата; явные свойства не должны противоречить друг другу или образу.
+    require(not minor_property or re.fullmatch(r"\d+", minor_property), "Invalid Android SDK minor property: " + identity)
     minor = int(minor_property) if minor_property else None
-    require(minor == image_minor or (minor is None and image_minor == 0), "Android image and runtime SDK minor differ")
+    full = re.fullmatch(r"(\d+)(?:\.(\d+))?", full_property) if full_property else None
+    require(not full_property or full is not None, "Invalid Android SDK full property: " + identity)
+    full_api = int(full[1]) if full else None
+    full_minor = int(full[2] or "0") if full else None
+    require(full_api is None or full_api == api, "Android image and runtime full API differ: " + identity)
+    require((minor is None or minor == image_minor) and (full_minor is None or full_minor == image_minor)
+            and (minor is not None or full_minor is not None or image_minor == 0),
+            "Android image and runtime SDK minor differ: " + identity)
     return {"requested_image": image, "requested_package": f"system-images;android-{image};google_apis;x86_64",
-            "runtime_api": api, "runtime_sdk_minor": minor}
+            "runtime_api": api, "runtime_sdk_minor": minor, "runtime_sdk_full": full_property or None,
+            "runtime_full_api": full_api, "runtime_full_minor": full_minor}
 
 
 def digest(path: Path) -> str:
@@ -108,8 +118,8 @@ class Device:
     def __init__(self, output: Path):
         self.output = output
 
-    def call(self, *args, timeout=45, check=True, stdin=None):
-        result = subprocess.run(["adb", *args], stdin=stdin, capture_output=True, timeout=timeout)
+    def call(self, *args, timeout=45, check=True, stdin=None, input_data=None):
+        result = subprocess.run(["adb", *args], stdin=stdin, input=input_data, capture_output=True, timeout=timeout)
         if check and result.returncode != 0:
             raise RuntimeError("adb failed: " + " ".join(args[:5]) + ": " + result.stderr.decode(errors="replace")[-1500:])
         return result
@@ -123,18 +133,87 @@ class Device:
         name = re.search(r"\bversionName=([^\s]+)", text)
         return {"code": int(code[1]) if code else None, "name": name[1] if name else None}
 
-    def write_private(self, path: str, data=None, source: Path | None = None):
-        command = ["exec-in", "run-as", PACKAGE, "dd", "of=" + path]
-        if source is not None:
-            with source.open("rb") as stream:
-                self.call(*command, timeout=180, stdin=stream)
-        else:
-            result = subprocess.run(["adb", *command], input=data, capture_output=True, timeout=45)
-            require(result.returncode == 0, "Could not write the synthetic app-data marker")
+    def write_private(self, path: str, *, proof_path: Path, data: bytes | None = None, source: Path | None = None):
+        require((data is None) != (source is None), "Expected exactly one private-file source")
+        expected_size = source.stat().st_size if source is not None else len(data)
+        expected_sha = digest(source) if source is not None else hashlib.sha256(data).hexdigest()
+        # shell v2 ожидает завершения dd и передает его код выхода. PTY и escape-последовательности
+        # отключены, чтобы APK и маркер передавались побайтно без преждевременного закрытия exec-in.
+        command = ["shell", "-T", "-e", "none", shlex.join(["run-as", PACKAGE, "dd", "of=" + path])]
+        proof = {"private_path": path, "expected_size": expected_size, "expected_sha256": expected_sha,
+                 "transport": "adb shell -T -e none run-as dd; shell v2 remote exit and exact remote size/hash"}
+        try:
+            if source is not None:
+                with source.open("rb") as stream:
+                    result = self.call(*command, timeout=180, stdin=stream, check=False)
+            else:
+                result = self.call(*command, timeout=180, input_data=data, check=False)
+            proof["transfer_exit_code"] = result.returncode
+            require(result.returncode == 0, "Private-file transfer failed before verification: " + str(result.returncode))
+            raw_size = self.shell("run-as", PACKAGE, "stat", "-c", "%s", path)
+            proof["actual_size_raw"] = raw_size
+            require(re.fullmatch(r"\d+", raw_size), "Invalid staged private-file size: " + repr(raw_size))
+            actual_size = int(raw_size)
+            proof["actual_size"] = actual_size
+            raw_sha = self.shell("run-as", PACKAGE, "sha256sum", path)
+            proof["actual_sha256_raw"] = raw_sha
+            actual_sha = raw_sha.split()[0] if raw_sha.split() else ""
+            proof["actual_sha256"] = actual_sha
+            require(actual_size == expected_size,
+                    f"Staged private-file size differs: {path}, actual={actual_size}, expected={expected_size}")
+            require(actual_sha == expected_sha,
+                    f"Staged private-file hash differs: {path}, actual={actual_sha}, expected={expected_sha}")
+            proof["verified"] = True
+            return proof
+        except Exception as failure:
+            proof.update({"verified": False, "error": str(failure)})
+            raise
+        finally:
+            proof_path.write_text(json.dumps(proof, indent=2) + "\n")
 
     def hierarchy(self):
         self.shell("uiautomator", "dump", UI_FILE, timeout=15)
         return self.shell("cat", UI_FILE)
+
+
+def capture_android_environment(device: Device, image: str):
+    """Сохранить свойства Android и файлы образа до проверки версии и любых изменений приложения."""
+    properties = {key: device.shell("getprop", key) for key in (
+        "ro.build.version.sdk", "ro.build.version.sdk_minor", "ro.build.version.sdk_full",
+        "ro.build.version.release", "ro.build.version.release_or_codename", "ro.build.version.codename",
+        "ro.build.version.preview_sdk", "ro.build.fingerprint", "ro.product.cpu.abi")}
+    report = {"requested_image": image, "properties": properties, "snapshots": {}, "diagnostic_errors": []}
+    report_file = device.output / "android-environment.json"
+    report_file.write_text(json.dumps(report, indent=2) + "\n")
+    try:
+        avd = device.call("emu", "avd", "name", timeout=15, check=False)
+        avd_name = avd.stdout.decode(errors="replace").splitlines()[0] if avd.returncode == 0 else ""
+        require(re.fullmatch(r"[A-Za-z0-9_.-]+", avd_name), "Could not read the emulator AVD name")
+        report["avd_name"] = avd_name
+        avd_homes = [Path(os.environ[key]) for key in ("ANDROID_AVD_HOME",) if os.environ.get(key)]
+        avd_homes += [Path(os.environ[key]) / "avd" for key in ("ANDROID_USER_HOME", "ANDROID_EMULATOR_HOME") if os.environ.get(key)]
+        avd_homes.append(Path.home() / ".android/avd")
+        config = next((home / (avd_name + ".avd/config.ini") for home in avd_homes
+                       if (home / (avd_name + ".avd/config.ini")).is_file()), None)
+        require(config is not None, "AVD config.ini is unavailable")
+        config_text = config.read_text()
+        (device.output / "avd-config.ini").write_text(config_text)
+        report["snapshots"]["avd_config"] = str(config)
+        values = dict(line.split("=", 1) for line in config_text.splitlines() if "=" in line)
+        image_dir = values.get("image.sysdir.1", "").strip()
+        require(bool(image_dir), "AVD image.sysdir.1 is unavailable")
+        report["avd_image_sysdir"] = image_dir
+        image_path = Path(image_dir)
+        roots = [Path(os.environ[key]) for key in ("ANDROID_SDK_ROOT", "ANDROID_HOME") if os.environ.get(key)]
+        packages = [image_path / "package.xml"] if image_path.is_absolute() else [root / image_path / "package.xml" for root in roots]
+        package = next((path for path in packages if path.is_file()), None)
+        require(package is not None, "Installed system-image package.xml is unavailable")
+        (device.output / "system-image-package.xml").write_bytes(package.read_bytes())
+        report["snapshots"]["system_image_package"] = str(package)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, IndexError) as failure:
+        report["diagnostic_errors"].append(str(failure))
+    report_file.write_text(json.dumps(report, indent=2) + "\n")
+    return report
 
 
 def installed_identity(device: Device, expected: dict, marker: bytes):
@@ -159,8 +238,8 @@ def run_mode(device: Device, folder: Path, metadata: dict, mode: str):
     device.shell("appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow")
     device.shell("run-as", PACKAGE, "mkdir", "-p", PRIVATE_FOLDER)
     marker = ("preserved:" + metadata["candidate"]["sha256"]).encode()
-    device.write_private(PRIVATE_FOLDER + "/marker.txt", data=marker)
-    device.write_private(PRIVATE_FOLDER + "/candidate.apk", source=folder / "candidate.apk")
+    device.write_private(PRIVATE_FOLDER + "/marker.txt", data=marker, proof_path=output / "marker-staging.json")
+    device.write_private(PRIVATE_FOLDER + "/candidate.apk", source=folder / "candidate.apk", proof_path=output / "candidate-staging.json")
     device.call("logcat", "-c")
     target = metadata["candidate"]
     command = ["adb", "shell", "am", "instrument", "-w", "-e", "mode", mode, "-e", "version", target["version_name"],
@@ -175,6 +254,11 @@ def run_mode(device: Device, folder: Path, metadata: dict, mode: str):
             while time.monotonic() < deadline:
                 if device.version()["code"] == target["version_code"]:
                     break
+                if process.poll() is not None:
+                    explicit_error = re.search(r"^INSTRUMENTATION_RESULT: error=(.*)$",
+                                               (output / "instrumentation.log").read_text(errors="replace"), re.MULTILINE)
+                    require(explicit_error is None,
+                            "Instrumentation rejected staged update: " + (explicit_error[1] if explicit_error else ""))
                 try:
                     last_xml = device.hierarchy()
                     (output / "last-window.xml").write_text(last_xml)
@@ -222,13 +306,18 @@ def main():
     validate_metadata(args.apks, metadata, source)
     args.output.mkdir(parents=True, exist_ok=True)
     device = Device(args.output)
-    device.call("wait-for-device", timeout=90)
-    require(device.shell("getprop", "ro.kernel.qemu") == "1", "Refusing to replace an application on a physical phone")
-    api = checked_android_api(int(device.shell("getprop", "ro.build.version.sdk")), args.api)
-    image = checked_android_image(api, device.shell("getprop", "ro.build.version.sdk_minor"), args.image)
-    proof = {"source_sha": source, "api": api, "system_image": image,
-             "debug_only": True, "physical_device": False, "modes": []}
+    proof = {"source_sha": source, "requested_api": args.api, "requested_image": args.image,
+             "debug_only": True, "physical_device": None, "modes": []}
     try:
+        device.call("wait-for-device", timeout=90)
+        require(device.shell("getprop", "ro.kernel.qemu") == "1", "Refusing to replace an application on a physical phone")
+        proof["physical_device"] = False
+        proof["android_environment"] = capture_android_environment(device, args.image)
+        properties = proof["android_environment"]["properties"]
+        api = checked_android_api(int(properties["ro.build.version.sdk"]), args.api)
+        image = checked_android_image(api, properties["ro.build.version.sdk_minor"], args.image,
+                                      properties["ro.build.version.sdk_full"])
+        proof.update({"api": api, "system_image": image})
         for mode in ("session", "file"):
             proof["modes"].append(run_mode(device, args.apks, metadata, mode))
             (args.output / "proof.json").write_text(json.dumps(proof, indent=2) + "\n")

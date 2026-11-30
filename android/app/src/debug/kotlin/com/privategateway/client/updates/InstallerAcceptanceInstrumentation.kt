@@ -42,7 +42,10 @@ class InstallerAcceptanceInstrumentation : Instrumentation() {
             val expectedSha = options.getString("sha256") ?: error("Missing target SHA-256")
             require(expectedSha.matches(Regex("[0-9a-f]{64}"))) { "Invalid APK SHA-256" }
             val apk = File(context.filesDir, "installer-acceptance/candidate.apk")
-            check(apk.isFile && apk.length() == expectedSize) { "Staged candidate size differs" }
+            Log.i(TAG, "staging expected=$expectedSize actual=${apk.length()} exists=${apk.isFile} path=${apk.absolutePath}")
+            check(apk.isFile && apk.length() == expectedSize) {
+                "Staged candidate size differs: expected=$expectedSize actual=${apk.length()} exists=${apk.isFile} path=${apk.absolutePath}"
+            }
             val digest = MessageDigest.getInstance("SHA-256")
             apk.inputStream().use { input ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)

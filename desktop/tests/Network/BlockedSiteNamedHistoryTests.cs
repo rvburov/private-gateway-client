@@ -57,6 +57,9 @@ public sealed class BlockedSiteNamedHistoryTests
     public async Task Tls_sni_is_recorded_when_socks_requested_only_an_ip_and_fake_dns_is_off()
     {
         Assert.SkipWhen(XrayKit.Xray is null, "нет сборки Xray — scripts/get-xray.sh");
+        // У Xray всего 200 мс на первые данные после SOCKS CONNECT. Инициализация TLS ОС (особенно Schannel)
+        // не относится к проверке маршрута: готовим настоящий ClientHello до подключения к ядру.
+        var hello = await ClientHelloAsync();
         using var target = new TcpListener(IPAddress.Loopback, 0);
         target.Start();
         var targetPort = ((IPEndPoint)target.LocalEndpoint).Port;
@@ -72,18 +75,12 @@ public sealed class BlockedSiteNamedHistoryTests
         var publicLines = new ServiceJournal(TimeProvider.System);
         using var core = await XrayKit.Start(config, port, Capture(history, publicLines));
         using var client = await SocksIpAsync(port);
-        using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: true);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        stop.CancelAfter(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAnyAsync<Exception>(() => ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-        {
-            TargetHost = Blocked,
-            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-        }, stop.Token));
+        await client.GetStream().WriteAsync(hello, Ct);
 
         await WaitForHistoryAsync(history);
-        history.Snapshot().ShouldHaveSingleItem().Host.ShouldBe(Blocked, "имя было только в ClientHello; обратный DNS не использовался");
-        target.Pending().ShouldBeFalse("маршрутизатор выбрал block по SNI до соединения с IP");
+        history.Snapshot().ShouldHaveSingleItem("Вывод ядра:\n" + XrayKit.Log(core)).Host
+            .ShouldBe(Blocked, "имя было только в ClientHello; обратный DNS не использовался");
+        target.Pending().ShouldBeFalse("маршрутизатор выбрал block по SNI до соединения с IP\n" + XrayKit.Log(core));
         PublicHistoryDoesNotContainTargets(publicLines, null);
 
         // Контроль меняет только действие того же доменного правила: общий блок IPv6 или неисправный прямой
@@ -96,17 +93,40 @@ public sealed class BlockedSiteNamedHistoryTests
         domainRule!["outboundTag"] = XrayConfigBuilder.ProxyTag;
         using var allowedCore = await XrayKit.Start(allowed, allowedPort);
         using var allowedClient = await SocksIpAsync(allowedPort);
-        using var allowedSsl = new SslStream(allowedClient.GetStream(), leaveInnerStreamOpen: true);
         using var allowedStop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         allowedStop.CancelAfter(TimeSpan.FromSeconds(5));
-        var handshake = allowedSsl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+        await allowedClient.GetStream().WriteAsync(hello, allowedStop.Token);
+        using var arrived = await target.AcceptTcpClientAsync(allowedStop.Token);
+        var forwarded = new byte[hello.Length];
+        await arrived.GetStream().ReadExactlyAsync(forwarded, allowedStop.Token);
+        forwarded.ShouldBe(hello, "разрешающий маршрут передал тот же ClientHello\n" + XrayKit.Log(allowedCore));
+    }
+
+    private static async Task<byte[]> ClientHelloAsync()
+    {
+        // SslStream пишет настоящий пакет TLS, затем получает EOF от памяти вместо ответа сервера.
+        // Это только подготовка данных: результат маршрутизации ниже дает настоящее ядро Xray.
+        using var capture = new MemoryStream();
+        using var ssl = new SslStream(capture, leaveInnerStreamOpen: true);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        stop.CancelAfter(TimeSpan.FromSeconds(5));
+        var failure = await Assert.ThrowsAnyAsync<Exception>(() => ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
         {
             TargetHost = Blocked,
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-        }, allowedStop.Token);
-        using var arrived = await target.AcceptTcpClientAsync(allowedStop.Token);
-        arrived.Close();
-        await Assert.ThrowsAnyAsync<Exception>(() => handshake);
+        }, stop.Token));
+        var sent = capture.ToArray();
+        var detail = "TLS ОС должен подготовить ClientHello до SOCKS CONNECT: " + failure;
+        sent.Length.ShouldBeGreaterThanOrEqualTo(9, detail);
+        sent[0].ShouldBe((byte)22, detail);
+        sent[1].ShouldBe((byte)3, detail);
+        var length = (sent[3] << 8) | sent[4];
+        sent.Length.ShouldBeGreaterThanOrEqualTo(5 + length, detail);
+        sent[5].ShouldBe((byte)1, detail);
+        ((sent[6] << 16) | (sent[7] << 8) | sent[8]).ShouldBe(length - 4, detail);
+        var hello = sent.AsSpan(0, 5 + length).ToArray();
+        Encoding.ASCII.GetString(hello).Contains(Blocked, StringComparison.Ordinal).ShouldBeTrue(detail);
+        return hello;
     }
 
     private static async Task<TcpClient> SocksIpAsync(int port)
