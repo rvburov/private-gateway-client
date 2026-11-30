@@ -110,6 +110,17 @@ class AppUpdatesTest {
         val abandoned = CopyOnWriteArrayList<Int>()
         val active = CopyOnWriteArraySet<Int>()
         val resumed = CopyOnWriteArrayList<Int>()
+        val systemRequests = CopyOnWriteArrayList<Triple<ByteArray, String, Long>>()
+        val systemCleanups = AtomicInteger()
+
+        @Volatile
+        var systemFailure: Exception? = null
+
+        @Volatile
+        var cleanupFailure: Exception? = null
+
+        @Volatile
+        var resumeFailure: Exception? = null
 
         @Volatile
         var failure: Exception? = null
@@ -130,7 +141,19 @@ class AppUpdatesTest {
 
         override fun resume(id: Int) {
             check(owns(id))
+            resumeFailure?.let { throw it }
             resumed += id
+        }
+
+        override fun systemIntent(apk: File, sha256: String, size: Long): Intent {
+            systemFailure?.let { throw it }
+            systemRequests += Triple(apk.readBytes(), sha256, size)
+            return Intent("test.verified.system.installer")
+        }
+
+        override fun clearSystemPackage() {
+            systemCleanups.incrementAndGet()
+            cleanupFailure?.let { throw it }
         }
     }
 
@@ -173,6 +196,7 @@ class AppUpdatesTest {
     ).also {
         it.clock = { now }
         it.installed = "0.2.1"
+        it.packageVersion = { it.installed }
         it.keys = { listOf(pem) }
         it.files = files
         it.canInstall = { allowed }
@@ -251,10 +275,191 @@ class AppUpdatesTest {
         updates.prompted(confirm)
         assertNull(updates.prompts.value)
 
-        // Отказ в окне Android — не ошибка: обновление снова предлагается.
+        // ABORTED не доказывает отказ пользователя: файл сохранен, но карточка должна показать прерывание.
         wait { updates.installStatus(session, PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
         assertEquals(InstallStep.Ready, updates.state.value.step)
         assertEquals(UpdateStatus.Available, updates.state.value.status)
+        assertEquals(InstallProblem.Interrupted, updates.state.value.installProblem)
+    }
+
+    @Test
+    fun `android abort keeps a visible failure and the sanitized platform reason`() {
+        site.answer = { feed() }
+        val updates = updates()
+        wait { updates.install()!!.join() }
+        val id = installer.sessions.single()
+        wait { updates.installStatus(id, PackageInstaller.STATUS_FAILURE_ABORTED, null,
+            "INSTALL_FAILED_ABORTED: https://example.com/private?token=never-export-this\nverification refused", 7).join() }
+        assertEquals(InstallStep.Ready, updates.state.value.step)
+        assertEquals(InstallProblem.Interrupted, updates.state.value.installProblem)
+        assertTrue(File(context.noBackupFilesDir, "updates/update.apk").isFile)
+        assertTrue(journal.entries.value.any { "interrupted status=3 verification=7" in it.message && "INSTALL_FAILED_ABORTED" in it.message })
+        assertFalse(journal.entries.value.any { "never-export-this" in it.message || "update install  cancelled" in it.message })
+        assertFalse(installer.owns(id), "терминальная сессия не остается параллельно запасному способу")
+    }
+
+    @Test
+    fun `system installer uses the same verified apk offline without another session or download`() {
+        site.answer = { feed() }
+        val updates = updates()
+        wait { updates.install()!!.join() }
+        wait { updates.installStatus(installer.sessions.single(), PackageInstaller.STATUS_FAILURE_ABORTED, null, "interrupted").join() }
+        val beforeRequests = site.channels.size
+        site.answer = { UpdatesFeed.Unreachable }
+        wait { updates.installWithSystem()!!.join() }
+        val request = installer.systemRequests.single()
+        assertContentEquals(apk, request.first)
+        assertEquals(sha256(apk), request.second)
+        assertEquals(apk.size.toLong(), request.third)
+        assertEquals(beforeRequests, site.channels.size)
+        assertEquals(1, downloads.get())
+        assertEquals(1, installer.sessions.size)
+        assertTrue(installer.resumed.isEmpty())
+        assertEquals("test.verified.system.installer", updates.prompts.value?.action)
+        assertEquals(InstallStep.Ready, updates.state.value.step, "внешний установщик не выдает себя за собственную сессию")
+        assertEquals(InstallProblem.Interrupted, updates.state.value.installProblem)
+    }
+
+    @Test
+    fun `system installer never receives a cached apk altered after its first verification`() {
+        site.answer = { feed() }
+        val updates = updates()
+        wait { updates.install()!!.join() }
+        wait { updates.installStatus(installer.sessions.single(), PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
+        val cached = File(context.noBackupFilesDir, "updates/update.apk")
+        cached.writeBytes(apk.copyOf().also { it[123] = (it[123] + 1).toByte() })
+        wait { updates.installWithSystem()!!.join() }
+        assertEquals(InstallStep.BadFile, updates.state.value.step)
+        assertTrue(installer.systemRequests.isEmpty())
+        assertNull(updates.prompts.value)
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun `system installer cannot bypass installation permission or repeat a queued prompt`() {
+        site.answer = { feed() }
+        val updates = updates()
+        assertNull(updates.installWithSystem())
+        wait { updates.install()!!.join() }
+        assertNull(updates.installWithSystem(), "живая первая сессия не запускает второй установщик")
+        wait { updates.installStatus(installer.sessions.single(), PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
+        allowed = false
+        wait { updates.installWithSystem()!!.join() }
+        val permission = updates.prompts.value!!
+        assertEquals(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, permission.action)
+        assertTrue(installer.systemRequests.isEmpty())
+        assertNull(updates.installWithSystem(), "поставленный в очередь системный экран не дублируется")
+        updates.prompted(permission)
+        allowed = true
+        wait { updates.installWithSystem()!!.join() }
+        assertEquals(1, installer.systemRequests.size)
+    }
+
+    @Test
+    fun `a session retry cannot displace the chosen file installer while Android checks permission`() {
+        site.answer = { feed() }
+        val updates = updates()
+        wait { updates.install()!!.join() }
+        wait { updates.installStatus(installer.sessions.single(), PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        updates.canInstall = {
+            if (calls.incrementAndGet() == 1) {
+                entered.complete(Unit)
+                runBlocking { release.await() }
+            }
+            true
+        }
+        val pending = updates.installWithSystem()!!
+        try {
+            wait { entered.await() }
+            assertNull(updates.install(), "повтор через сессию не сбрасывает выбранную файловую установку")
+            assertNull(updates.installWithSystem(), "ожидание Android не открывает второе окно")
+        } finally {
+            release.complete(Unit)
+            wait { pending.join() }
+        }
+        assertEquals(1, installer.sessions.size)
+        assertEquals(1, installer.systemRequests.size)
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun `returning from the system window is not success until Android reports the installed version`() {
+        site.answer = { feed() }
+        val updates = updates()
+        wait { updates.install()!!.join() }
+        wait { updates.installStatus(installer.sessions.single(), PackageInstaller.STATUS_FAILURE_ABORTED, null, null).join() }
+        wait { updates.installWithSystem()!!.join() }
+        updates.prompted(updates.prompts.value!!)
+        val cached = File(context.noBackupFilesDir, "updates/update.apk")
+        wait { updates.windowShown().join() }
+        assertEquals(UpdateStatus.Available, updates.state.value.status)
+        assertEquals(InstallProblem.Interrupted, updates.state.value.installProblem)
+        assertTrue(cached.exists(), "закрытие окна Android не удаляет файл")
+        assertEquals(0, installer.systemCleanups.get())
+        updates.packageVersion = { "0.3.0" }
+        wait { updates.windowShown().join() }
+        assertEquals(UpdateStatus.UpToDate, updates.state.value.status)
+        assertNull(updates.state.value.installProblem)
+        assertFalse(cached.exists())
+        assertEquals(1, installer.systemCleanups.get())
+    }
+
+    @Test
+    fun `failed system handoff preserves the authoritative apk and known success ignores staging cleanup errors`() {
+        site.answer = { feed() }
+        val updates = updates()
+        wait { updates.install()!!.join() }
+        val id = installer.sessions.single()
+        wait { updates.installStatus(id, PackageInstaller.STATUS_FAILURE, null, "platform rejected").join() }
+        assertEquals(InstallProblem.Rejected, updates.state.value.installProblem)
+        installer.systemFailure = IOException("staging unavailable")
+        wait { updates.installWithSystem()!!.join() }
+        assertEquals(InstallStep.Failed, updates.state.value.step)
+        assertEquals(InstallProblem.Rejected, updates.state.value.installProblem)
+        assertTrue(File(context.noBackupFilesDir, "updates/update.apk").exists())
+        installer.systemFailure = null
+        wait { updates.installWithSystem()!!.join() }
+        updates.prompted(updates.prompts.value!!)
+        installer.cleanupFailure = IOException("busy cache")
+        updates.packageVersion = { "0.3.0" }
+        wait { updates.windowShown().join() }
+        assertEquals(UpdateStatus.UpToDate, updates.state.value.status)
+        assertEquals(InstallStep.None, updates.state.value.step)
+    }
+
+    @Test
+    fun `session commit rejection still offers the same verified file to the system installer`() {
+        site.answer = { feed() }
+        installer.failure = SecurityException("session rejected")
+        val updates = updates()
+        wait { updates.install()!!.join() }
+        assertEquals(InstallProblem.Rejected, updates.state.value.installProblem)
+        assertEquals(InstallStep.Failed, updates.state.value.step)
+        wait { updates.installWithSystem()!!.join() }
+        assertEquals(1, installer.systemRequests.size)
+        assertContentEquals(apk, installer.systemRequests.single().first)
+        assertEquals(1, downloads.get())
+    }
+
+    @Test
+    fun `cold session resume rejection restores the verified bytes for the system installer`() {
+        site.answer = { feed() }
+        val first = updates()
+        wait { first.install()!!.join() }
+        first.close()
+        installer.resumeFailure = SecurityException("resume rejected")
+        val again = updates()
+        wait { again.windowShown().join() }
+        assertEquals(InstallProblem.Rejected, again.state.value.installProblem)
+        assertEquals(InstallStep.Ready, again.state.value.step)
+        assertEquals(apk.size.toLong(), again.state.value.received)
+        wait { again.installWithSystem()!!.join() }
+        assertEquals(1, installer.systemRequests.size)
+        assertEquals(1, downloads.get())
+        assertEquals(installer.sessions.toList(), installer.abandoned.toList())
     }
 
     @Test

@@ -2157,5 +2157,9 @@
   "android.update.resume": "Продолжить загрузку",
   "android.update.ready": "Обновление загружено и проверено",
   "android.update.verifying": "Проверяем файл обновления…",
-  "android.update.installReady": "Установить обновление"
+  "android.update.installReady": "Установить обновление",
+  "android.update.interrupted": "Android прервал установку. Файл сохранен.",
+  "android.update.rejected": "Android не установил обновление. Файл сохранен.",
+  "android.update.systemInstaller": "Установщик Android",
+  "android.update.systemAllow": "Разрешите Private Gateway устанавливать обновления в настройках Android, затем вернитесь и снова нажмите «Установщик Android»."
 }

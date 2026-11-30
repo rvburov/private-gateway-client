@@ -74,6 +74,7 @@ fun AboutScreen(
     updates: UpdatesView = UpdatesView(),
     onCheckUpdates: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
+    onSystemInstallUpdate: () -> Unit = {},
     onShown: () -> Unit = {},
     onBack: () -> Unit,
 ) {
@@ -96,7 +97,7 @@ fun AboutScreen(
         Spacer(Modifier.size(PgSpace.L))
         AppCard()
         Spacer(Modifier.size(PgSpace.M))
-        UpdatesCard(updates, onCheckUpdates, onInstallUpdate)
+        UpdatesCard(updates, onCheckUpdates, onInstallUpdate, onSystemInstallUpdate)
 
         GroupTitle(stringResource(R.string.about_components), top = 18.dp)
         PgCard(Modifier.fillMaxWidth(), contentPadding = RowsPadding) {

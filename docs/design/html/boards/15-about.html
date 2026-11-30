@@ -44,6 +44,8 @@
   .up-actions .btn-secondary { height: 44px; }
   /* Высота живых кнопок Android — PgPrimaryButton/PgSecondaryButton 40 dp; десктоп — 44. */
   .pg-frame[data-device="android"] .up-actions :is(.btn-primary, .btn-secondary) { height: 40px; min-height: 40px; }
+  .pg-frame[data-device="android"] :is([data-update-state="android-interrupted"], [data-update-state="android-rejected"], [data-update-state="android-recovery-permission"]) .up-actions { flex-wrap: wrap; }
+  .pg-frame[data-device="android"] :is([data-update-state="android-interrupted"], [data-update-state="android-rejected"], [data-update-state="android-recovery-permission"]) .up-actions .btn-primary { flex: 0 0 auto; }
   .btn-secondary.up-left { height: 40px; align-self: flex-start; }
   .up-rollback { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
   .up-row { display: flex; align-items: center; gap: 16px; }
@@ -623,6 +625,48 @@
         <div class="up-track"><div class="up-fill done" style="transform: scaleX(1)"></div></div>
         <span class="t-caption t-wrap" data-ui-text="android.update.ready">Обновление загружено и проверено</span>
         <div class="up-actions"><button class="btn-primary" data-ui-text="android.update.installReady" data-toast="Проверенный APK будет передан Android; подтвердите установку в системном окне">Установить обновление</button><button class="btn-secondary" data-toast="Проверяем доступность новых версий">Проверить</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="android" data-state="off" data-caption="Android · установка прервана, проверенный APK сохранен" data-update-state="android-interrupted">
+    <div class="pg-page-header"><button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button><span class="t-h1 pg-ellipsis">О программе</span></div>
+    <div class="pg-page" data-update-state="android-interrupted"><div class="ab-body">
+      <div class="card up-card offer"><div class="up-state">
+        <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
+        <span class="t-caption t-wrap" data-ui-text="android.update.interrupted">Android прервал установку. Файл сохранен.</span>
+        <div class="up-track"><div class="up-fill done" style="transform: scaleX(1)"></div></div>
+        <div class="up-actions"><button class="btn-primary" data-ui-text="about.update.retry" data-toast="Повторяем передачу проверенного APK без новой загрузки">Повторить</button><button class="btn-secondary" data-ui-text="android.update.systemInstaller" data-toast="Штатный установщик Android откроет проверенный APK; системные проверки и подтверждение сохраняются">Установщик Android</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="android" data-state="off" data-caption="Android · система не установила обновление, APK сохранен" data-update-state="android-rejected">
+    <div class="pg-page-header"><button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button><span class="t-h1 pg-ellipsis">О программе</span></div>
+    <div class="pg-page" data-update-state="android-rejected"><div class="ab-body">
+      <div class="card up-card offer"><div class="up-state">
+        <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
+        <span class="t-caption t-wrap" data-ui-text="android.update.rejected">Android не установил обновление. Файл сохранен.</span>
+        <div class="up-track"><div class="up-fill done" style="transform: scaleX(1)"></div></div>
+        <div class="up-actions"><button class="btn-primary" data-ui-text="about.update.retry" data-toast="Повторяем передачу проверенного APK без новой загрузки">Повторить</button><button class="btn-secondary" data-ui-text="android.update.systemInstaller" data-toast="Штатный установщик Android откроет проверенный APK; системные проверки и подтверждение сохраняются">Установщик Android</button></div>
+      </div></div>
+      <div class="pg-page-end"></div>
+    </div></div>
+    <div class="pg-island" data-active="settings"></div>
+  </section>
+
+  <section class="pg-screen" data-os="android" data-state="off" data-caption="Android · сохраненный APK, возврат из разрешения на установку" data-update-state="android-recovery-permission">
+    <div class="pg-page-header"><button class="btn-icon" data-nav="04-settings.html" aria-label="Назад"><i data-icon="Back" data-stroke="2.2" data-size="22"></i></button><span class="t-h1 pg-ellipsis">О программе</span></div>
+    <div class="pg-page" data-update-state="android-recovery-permission"><div class="ab-body">
+      <div class="card up-card offer"><div class="up-state">
+        <div class="up-head"><span class="t-title pg-grow t-wrap">Обновления</span></div>
+        <span class="t-caption t-wrap" data-ui-text="android.update.systemAllow">Разрешите Private Gateway устанавливать обновления в настройках Android, затем вернитесь и снова нажмите «Установщик Android».</span>
+        <div class="up-track"><div class="up-fill" style="transform: scaleX(1)"></div></div>
+        <div class="up-actions"><button class="btn-primary" data-ui-text="about.update.retry" data-toast="Повторяем обычную сессию установки сохраненного APK">Повторить</button><button class="btn-secondary" data-ui-text="android.update.systemInstaller" data-toast="После разрешения снова открываем выбранный системный установщик, без новой загрузки">Установщик Android</button></div>
       </div></div>
       <div class="pg-page-end"></div>
     </div></div>

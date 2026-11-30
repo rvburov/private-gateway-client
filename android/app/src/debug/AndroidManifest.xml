@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Только debug APK: отдельный стенд настоящего обновления на одноразовом эмуляторе. -->
+    <instrumentation
+        android:name="com.privategateway.client.updates.InstallerAcceptanceInstrumentation"
+        android:targetPackage="${applicationId}"
+        android:functionalTest="true"
+        android:label="Private Gateway installer acceptance" />
+</manifest>

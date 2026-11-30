@@ -3,6 +3,7 @@ package com.privategateway.client.updates
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.annotation.VisibleForTesting
@@ -90,6 +91,9 @@ enum class InstallStep {
     Failed,
 }
 
+/** Android прервал или отклонил установку; это не доказывает отказ пользователя в системном окне. */
+enum class InstallProblem { Interrupted, Rejected }
+
 /**
  * «Обновления» в «О программе»: идет ли проверка, итог последней ([status]; null — еще не проверяли), когда он получен (мс
  * эпохи), найденная версия, главное из ее заметок и страница скачивания, шаг установки и ход загрузки (байты). Ссылки-билета
@@ -105,6 +109,7 @@ data class UpdatesView(
     val step: InstallStep = InstallStep.None,
     val received: Long = 0,
     val total: Long = 0,
+    val installProblem: InstallProblem? = null,
 )
 
 /**
@@ -146,6 +151,8 @@ class AppUpdates @Inject constructor(
     /** Повтор того же callback не открывает второе окно в этом процессе. После холодного запуска нужен новый Intent Android. */
     private var confirmationSession: Int? = null
     private val continuing = AtomicBoolean(false)
+    private val openingSystemInstaller = AtomicBoolean(false)
+    private var systemTargetVersion: String? = null
 
     /** Когда в этом процессе проверка при показе окна или по кнопке последний раз спрашивала сайт. */
     @Volatile
@@ -161,6 +168,12 @@ class AppUpdates @Inject constructor(
 
     @VisibleForTesting
     internal var installed: String = BuildConfig.VERSION_NAME
+
+    @VisibleForTesting
+    internal var packageVersion: () -> String? = {
+        @Suppress("DEPRECATION")
+        try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (_: PackageManager.NameNotFoundException) { null }
+    }
 
     @VisibleForTesting
     internal var keys: () -> List<String> = ::assetKeys
@@ -192,15 +205,16 @@ class AppUpdates @Inject constructor(
         prompt.compareAndSet(shown, null)
     }
 
-    /** Экрана Android нет (редкая прошивка) — поставить отсюда нельзя: «не удалось», запасной путь — сайт. */
+    /** Экран Android не открылся: явный отказ, сохраненный APK доступен для другого штатного способа установки. */
     fun promptFailed() {
         journal.warning("update install  system screen not found")
-        view.update { it.copy(step = InstallStep.Failed) }
+        view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
     }
 
     /** Окно показано или открыта «О программе»: прошлый итог после перезапуска и проверка, если пора. Работа — [Job]. */
     fun windowShown(): Job = scope.launch {
         lock.withLock {
+            if (recognizeSystemInstallation()) return@withLock
             val memo = try {
                 settings.updateMemo.first()
             } catch (e: IOException) {
@@ -269,7 +283,7 @@ class AppUpdates @Inject constructor(
     /** «Скачать и установить» найденное обновление. Уже идет или нет разрешения (открыта настройка) — null. */
     fun install(): Job? {
         val current = view.value
-        if (current.checking || current.step in setOf(InstallStep.Downloading, InstallStep.Waiting, InstallStep.Verifying)) {
+        if (openingSystemInstaller.get() || current.checking || current.step in setOf(InstallStep.Downloading, InstallStep.Waiting, InstallStep.Verifying)) {
             return null
         }
 
@@ -292,8 +306,70 @@ class AppUpdates @Inject constructor(
             return null
         }
 
-        view.update { it.copy(step = InstallStep.Downloading) }
+        view.update { it.copy(step = InstallStep.Downloading, installProblem = null) }
         return scope.launch { lock.withLock { fetchAndInstall() } }
+    }
+
+    /** Явный запасной путь: тот же проверенный APK в обычном установщике Android, без сайта и новой загрузки. */
+    fun installWithSystem(): Job? {
+        val current = view.value
+        if (current.status != UpdateStatus.Available || current.installProblem == null || current.checking || continuing.get() ||
+            current.step !in setOf(InstallStep.Ready, InstallStep.Failed, InstallStep.None, InstallStep.Allow) ||
+            current.total <= 0 || current.received != current.total || prompt.value != null ||
+            !openingSystemInstaller.compareAndSet(false, true)
+        ) return null
+
+        return scope.launch {
+            try {
+                lock.withLock {
+                    if (view.value.status != UpdateStatus.Available || view.value.installProblem == null) return@withLock
+                    if (!canInstall()) {
+                        view.update { it.copy(step = InstallStep.Allow) }
+                        prompt.value = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", context.packageName, null))
+                        journal.info("update install  system installer permission needed")
+                        return@withLock
+                    }
+                    view.update { it.copy(step = InstallStep.Verifying) }
+                    val offer = savedOffer()
+                    if (offer == null || offer.version != view.value.version ||
+                        !withContext(Dispatchers.IO) { download.verified(downloadFile, offer.sha256, offer.size) }
+                    ) {
+                        view.update { it.copy(step = InstallStep.BadFile, received = 0) }
+                        journal.warning("update install  system installer package verification failed")
+                        return@withLock
+                    }
+                    // При смене способа установки не оставляем свою незавершенную сессию параллельно системной.
+                    (session ?: settings.updateInstallation.first())?.let { installer.abandon(it.id) }
+                    finishInstallation()
+                    val screen = withContext(Dispatchers.IO) { installer.systemIntent(downloadFile, offer.sha256, offer.size) }
+                    view.update { it.copy(step = InstallStep.Ready) }
+                    systemTargetVersion = offer.version
+                    prompt.value = screen
+                    journal.info("update install  verified package offered to system installer")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                journal.warning("update install  system installer unavailable " + e.javaClass.simpleName)
+                view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
+            } finally {
+                openingSystemInstaller.set(false)
+            }
+        }
+    }
+
+    /** Результат внешнего установщика проверяется по пакету Android, а не по закрытию окна или RESULT_CANCELED. */
+    private suspend fun recognizeSystemInstallation(): Boolean {
+        val target = systemTargetVersion?.let(SemVer::parse) ?: return false
+        val actual = packageVersion() ?: return false
+        val actualVersion = SemVer.parse(actual) ?: return false
+        if (actualVersion < target) return false
+        installed = actual
+        finishInstallation(cleanPackage = true)
+        view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None,
+            received = 0, total = 0, installProblem = null) }
+        journal.info("update install  installed version confirmed by Android")
+        return true
     }
 
     /** APK уже у Android: явное продолжение запрашивает новое подтверждение, не бросает сессию и не качает файл снова. */
@@ -301,35 +377,36 @@ class AppUpdates @Inject constructor(
         try {
             val waiting = session ?: settings.updateInstallation.first() ?: run {
                 journal.warning("update install  no session to continue")
-                view.update { it.copy(step = InstallStep.Failed) }
+                view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
                 return
             }
             if (alreadyInstalled(waiting)) {
                 finishInstallation(cleanPackage = true)
-                view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
+                view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0, installProblem = null) }
             } else if (waiting.committed && installer.owns(waiting.id)) {
                 session = waiting
                 confirmationSession = null
                 prompt.value = null
-                view.update { it.copy(step = InstallStep.Installing) }
+                view.update { it.copy(step = InstallStep.Installing, installProblem = null) }
                 withContext(Dispatchers.IO) { installer.resume(waiting.id) }
                 journal.info("update install  confirmation requested")
             } else {
                 finishInstallation()
                 journal.warning("update install  session no longer available")
-                view.update { it.copy(step = InstallStep.Failed) }
+                view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
                 restoreDownload()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             journal.warning("update install  cannot continue " + e.javaClass.simpleName)
-            view.update { it.copy(step = InstallStep.Failed) }
+            view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
+            restoreDownload()
         }
     }
 
     /** Итог сессии установки от Android ([UpdateInstallReceiver]); итог другой, брошенной сессии — ничего. */
-    fun installStatus(id: Int, status: Int, confirm: Intent?, message: String?): Job = scope.launch {
+    fun installStatus(id: Int, status: Int, confirm: Intent?, message: String?, verificationFailureReason: Int? = null): Job = scope.launch {
         try {
             // Повторная загрузка уже отменяет прежнюю установку. Ее приемник не должен ждать сетевой mutex и
             // удерживать goAsync до таймаута Android. При холодном запуске сначала читаем сохраненную сессию.
@@ -344,39 +421,47 @@ class AppUpdates @Inject constructor(
 
                 if (alreadyInstalled(waiting)) {
                     finishInstallation(cleanPackage = true)
-                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
+                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0, installProblem = null) }
                     return@withLock
                 }
 
                 if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && confirm != null && installer.owns(id)) {
                     // Callback Android доказывает commit даже при смерти процесса между commit и записью фазы.
                     markCommitted(waiting)
-                    view.update { it.copy(status = UpdateStatus.Available, version = waiting.version, step = InstallStep.Installing) }
+                    view.update { it.copy(status = UpdateStatus.Available, version = waiting.version, step = InstallStep.Installing, installProblem = null) }
                     if (confirmationSession != id) {
                         confirmationSession = id
                         prompt.value = confirm
+                        journal.info("update install  awaiting system confirmation")
                     }
                     return@withLock
                 }
 
+                if (status != PackageInstaller.STATUS_SUCCESS) {
+                    val reason = message.orEmpty().replace('\n', ' ').replace('\r', ' ').take(MESSAGE_MAX)
+                    val verification = verificationFailureReason?.let { " verification=$it" }.orEmpty()
+                    val outcome = if (status == PackageInstaller.STATUS_FAILURE_ABORTED) "interrupted" else "failed"
+                    journal.warning("update install  $outcome status=$status$verification $reason")
+                    // Терминальный отказ не оставляет вторую живую сессию для явного запасного способа.
+                    if (installer.owns(id)) runCatching { installer.abandon(id) }
+                        .onFailure { journal.warning("update install  session cleanup unavailable " + it.javaClass.simpleName) }
+                }
                 finishInstallation(cleanPackage = status == PackageInstaller.STATUS_SUCCESS)
                 view.update { it.copy(status = UpdateStatus.Available, version = waiting.version) }
                 when (status) {
                     PackageInstaller.STATUS_SUCCESS -> {
                         journal.info("update install  done")
-                        view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
+                        view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0, installProblem = null) }
                     }
 
                     PackageInstaller.STATUS_FAILURE_ABORTED -> {
-                        // Отказ в окне Android — не ошибка: карточка снова предлагает обновление.
-                        journal.info("update install  cancelled")
-                        view.update { it.copy(step = InstallStep.None, received = 0, total = 0) }
+                        // ABORTED бывает и после подтверждения: не приписываем отмену пользователю и не скрываем отказ.
+                        view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Interrupted) }
                         restoreDownload()
                     }
 
                     else -> {
-                        journal.warning("update install  failed $status " + message.orEmpty().take(MESSAGE_MAX))
-                        view.update { it.copy(step = InstallStep.Failed) }
+                        view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
                         restoreDownload()
                         if (view.value.step == InstallStep.Ready) view.update { it.copy(step = InstallStep.Failed) }
                     }
@@ -386,7 +471,7 @@ class AppUpdates @Inject constructor(
             throw e
         } catch (e: Exception) {
             journal.warning("update install  status unavailable " + e.javaClass.simpleName)
-            view.update { it.copy(step = InstallStep.Failed) }
+            view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
         }
     }
 
@@ -397,7 +482,7 @@ class AppUpdates @Inject constructor(
             when {
                 alreadyInstalled(waiting) -> {
                     finishInstallation(cleanPackage = true)
-                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0) }
+                    view.update { it.copy(status = UpdateStatus.UpToDate, version = null, step = InstallStep.None, received = 0, total = 0, installProblem = null) }
                 }
                 installer.owns(waiting.id) -> {
                     if (waiting.committed) {
@@ -413,20 +498,21 @@ class AppUpdates @Inject constructor(
                         installer.abandon(waiting.id)
                         finishInstallation()
                         journal.warning("update install  previous session was not committed")
-                        view.update { it.copy(status = UpdateStatus.Available, version = waiting.version, step = InstallStep.Failed) }
+                        view.update { it.copy(status = UpdateStatus.Available, version = waiting.version, step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
                     }
                 }
                 else -> {
                     finishInstallation()
                     journal.warning("update install  previous session no longer exists")
-                    view.update { it.copy(status = UpdateStatus.Available, version = waiting.version, step = InstallStep.Failed) }
+                    view.update { it.copy(status = UpdateStatus.Available, version = waiting.version, step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             journal.warning("update install  session unreadable " + e.javaClass.simpleName)
-            view.update { it.copy(status = if (it.version == null) UpdateStatus.Failed else it.status, step = InstallStep.Failed) }
+            view.update { it.copy(status = if (it.version == null) UpdateStatus.Failed else it.status, step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
+            restoreDownload()
         }
     }
 
@@ -437,6 +523,7 @@ class AppUpdates @Inject constructor(
 
     private suspend fun finishInstallation(cleanPackage: Boolean = false) {
         session = null
+        systemTargetVersion = null
         confirmationSession = null
         prompt.value = null
         try {
@@ -449,9 +536,21 @@ class AppUpdates @Inject constructor(
             try {
                 download.discard(downloadFile)
                 proofFile.delete()
+                clearSystemPackage()
             } catch (e: SecurityException) {
                 journal.warning("update install  package cleanup pending " + e.javaClass.simpleName)
             }
+        }
+    }
+
+    /** Не превращаем подтвержденную установку в отказ из-за временно занятой кеш-копии установщика. */
+    private suspend fun clearSystemPackage() {
+        try {
+            withContext(Dispatchers.IO) { installer.clearSystemPackage() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            journal.warning("update install  system package cleanup pending " + e.javaClass.simpleName)
         }
     }
 
@@ -481,6 +580,7 @@ class AppUpdates @Inject constructor(
             if (current != null && target != null && target <= current) {
                 download.discard(downloadFile)
                 proofFile.delete()
+                clearSystemPackage()
                 return null
             }
             UpdateCheck.restore(installed, keys(), proof, settings::rememberUpdatePolicy)
@@ -732,7 +832,7 @@ class AppUpdates @Inject constructor(
                 // Не записалось — при следующем запуске запись сверится с собственными сессиями Android.
             }
             journal.warning("update install  failed " + e.javaClass.simpleName)
-            view.update { it.copy(step = InstallStep.Failed) }
+            view.update { it.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected) }
         }
     }
 
@@ -825,7 +925,8 @@ class AppUpdates @Inject constructor(
                 UpdateResult.SignedOut -> UpdateStatus.SignedOut
                 UpdateResult.Failed -> UpdateStatus.Failed
             }
-            return copy(status = status, checkedAt = at, version = offer?.version, highlights = offer?.highlights.orEmpty(), notes = offer?.notes)
+            return copy(status = status, checkedAt = at, version = offer?.version, highlights = offer?.highlights.orEmpty(), notes = offer?.notes,
+                installProblem = installProblem.takeIf { offer != null && offer.version == version })
         }
     }
 }

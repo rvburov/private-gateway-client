@@ -328,3 +328,24 @@ Paint требует принудительного кадра. Собствен
   запроса из времени, отказ каждой фазы и общий срок; мутанты отключения keep-alive и пропуска подготовки.
 - Лицензия libXray уже включена в Android и iOS. Исходник и применяемая правка входят в отпечаток
   мобильной сборки, чтобы прежний кеш ядра не скрывал изменение.
+
+## 30.11.2026 — прерывание установки Android и локальный APK
+
+- Прочитаны официальные контракты [PackageInstaller.STATUS_FAILURE_ABORTED](https://developer.android.com/reference/android/content/pm/PackageInstaller#STATUS_FAILURE_ABORTED),
+  [сообщения статуса](https://developer.android.com/reference/android/content/pm/PackageInstaller#EXTRA_STATUS_MESSAGE),
+  [дополнительной причины проверки разработчика](https://developer.android.com/reference/android/content/pm/PackageInstaller#EXTRA_DEVELOPER_VERIFICATION_FAILURE_REASON)
+  в новых Android и [FileProvider](https://developer.android.com/reference/androidx/core/content/FileProvider).
+  Это документация платформы; чужая реализация не переносится.
+- ABORTED не доказывает ручной отказ. Собственная обработка сохраняет код и обезличенное сообщение,
+  показывает прерывание и дает явную передачу того же проверенного APK обычному установщику.
+  Отдельный класс наследует уже используемый AndroidX FileProvider; новая зависимость не добавляется.
+  Путь ограничен отдельным каталогом кеша, выдача только для чтения, без внешнего хранилища или широкого корня.
+- Прочитан контракт повторного commit запечатанной сессии Android 16: сам по себе повтор допустим,
+  поэтому не объявлен причиной отказа в отчете владельца. Проверка установленной версии вместо
+  `Activity.RESULT_CANCELED` и отдельная debug-приемка замены пакета написаны самостоятельно.
+- Сравнение с исходной 0.4.2 устанавливает потерю сообщения ABORTED, но не причину решения прошивки.
+  Проверки границ и матрица API не выдаются за приемку всех физических телефонов.
+- Официальный [каталог образов Google](https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml)
+  проверен перед выбором стендов: доступны стабильные x86_64-образы API 28–36, 36.1 и 37.0.
+  Данные каталога используются для точных путей SDK; код из него не переносится. Возможность отдельного
+  выбора платформы и образа проверена в уже закрепленном [android-emulator-runner](https://github.com/ReactiveCircus/android-emulator-runner/tree/a421e43855164a8197daf9d8d40fe71c6996bb0d).

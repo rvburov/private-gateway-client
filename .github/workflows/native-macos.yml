@@ -1,10 +1,14 @@
-name: Нативные проверки Apple
+name: Нативные проверки
 
 on:
   workflow_dispatch:
     inputs:
       ios_update_regressions:
         description: Проверить отмену и поздние ответы iOS с узкими мутантами вместо окна macOS
+        type: boolean
+        default: false
+      android_installer_regressions:
+        description: Проверить настоящее обновление через сессию и системный установщик на Android 9–17
         type: boolean
         default: false
   push:
@@ -18,13 +22,13 @@ permissions:
   contents: read
 
 concurrency:
-  # Ручная диагностика iOS не отменяет обычную проверку окна того же коммита.
-  group: native-macos-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.ios_update_regressions && 'ios-update' || 'window' }}
+  # Ручные проверки телефонов не отменяют обычную проверку окна того же коммита.
+  group: native-platform-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && inputs.android_installer_regressions && 'android-install' || github.event_name == 'workflow_dispatch' && inputs.ios_update_regressions && 'ios-update' || 'window' }}
   cancel-in-progress: true
 
 jobs:
   native:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.ios_update_regressions != true }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.ios_update_regressions != true && inputs.android_installer_regressions != true) }}
     name: AppKit, Metal и проверка регрессий
     runs-on: macos-latest
     timeout-minutes: 15
@@ -71,6 +75,113 @@ jobs:
           path: |
             artifacts/ios-update-mutations/*.json
             artifacts/ios-update-mutations/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  android-install-build:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.android_installer_regressions == true }}
+    name: Android — два APK для настоящего обновления
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
+      - id: libxray
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: android/app/libs/libXray.aar
+          key: libxray-${{ hashFiles('android/libxray.version', 'scripts/get-libxray.sh', 'scripts/patch-libxray.py', 'scripts/native/libxray_warm_*.go') }}
+      - if: steps.libxray.outputs.cache-hit != 'true'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Ядро libXray при отсутствии кеша
+        if: steps.libxray.outputs.cache-hit != 'true'
+        run: scripts/get-libxray.sh
+      - name: Два debug APK одного ключа и возрастающих версий
+        run: bash scripts/tests/android-install-build.sh
+      - name: Пакеты одноразового стенда
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-install-apks-${{ github.sha }}
+          path: artifacts/android-install-apks/
+          if-no-files-found: error
+          retention-days: 3
+
+  android-install-device:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.android_installer_regressions == true }}
+    name: Android ${{ matrix.image }} — настоящая установка
+    needs: android-install-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        # api — версия устройства; platform — установленная платформа SDK машины сборки.
+        # Образ с дополнительной версией выбирается отдельно от платформы SDK.
+        include:
+          - {api: 28, platform: 28, image: '28', label: '28'}
+          - {api: 29, platform: 29, image: '29', label: '29'}
+          - {api: 30, platform: 30, image: '30', label: '30'}
+          - {api: 31, platform: 31, image: '31', label: '31'}
+          - {api: 32, platform: 32, image: '32', label: '32'}
+          - {api: 33, platform: 33, image: '33', label: '33'}
+          - {api: 34, platform: 34, image: '34', label: '34'}
+          - {api: 35, platform: 35, image: '35', label: '35'}
+          - {api: 36, platform: 36, image: '36', label: '36'}
+          - {api: 36, platform: 36, image: '36.1', label: '36-1'}
+          - {api: 37, platform: 36, image: '37.0', label: '37-0'}
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: KVM для одноразового эмулятора
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android-install-apks-${{ github.sha }}
+          path: artifacts/android-install-apks
+      - name: Сессия и файловый установщик Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: ${{ matrix.platform }}
+          system-image-api-level: ${{ matrix.image }}
+          arch: x86_64
+          target: google_apis
+          avd-name: pg-install-${{ matrix.label }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: PG_ANDROID_INSTALLER_ACCEPTANCE=1 python3 scripts/tests/android-install-acceptance.py --apks artifacts/android-install-apks --api ${{ matrix.api }} --image '${{ matrix.image }}' --expected-source "$SOURCE_SHA" --output artifacts/android-install-results/image-${{ matrix.label }}
+      - name: Доказательства настоящей установки
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-install-image-${{ matrix.label }}-${{ github.run_attempt }}
+          path: artifacts/android-install-results/
           if-no-files-found: ignore
           retention-days: 7
 

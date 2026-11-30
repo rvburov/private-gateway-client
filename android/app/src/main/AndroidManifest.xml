@@ -100,5 +100,16 @@
         <receiver
             android:name=".updates.UpdateInstallReceiver"
             android:exported="false" />
+
+        <!-- Штатный установщик получает только чтение отдельной проверенной копии APK в кеше. -->
+        <provider
+            android:name=".updates.VerifiedUpdateProvider"
+            android:authorities="${applicationId}.update-files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/pg_update_paths" />
+        </provider>
     </application>
 </manifest>

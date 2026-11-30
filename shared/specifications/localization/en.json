@@ -2157,5 +2157,9 @@
   "android.update.resume": "Resume download",
   "android.update.ready": "Update downloaded and verified",
   "android.update.verifying": "Verifying the update file…",
-  "android.update.installReady": "Install update"
+  "android.update.installReady": "Install update",
+  "android.update.interrupted": "Android interrupted the installation. The file is saved.",
+  "android.update.rejected": "Android did not install the update. The file is saved.",
+  "android.update.systemInstaller": "Android installer",
+  "android.update.systemAllow": "Allow Private Gateway to install updates in Android settings, then return and select “Android installer” again."
 }

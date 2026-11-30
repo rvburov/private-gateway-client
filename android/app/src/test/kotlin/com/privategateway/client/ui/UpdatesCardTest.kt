@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
@@ -15,11 +16,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.privategateway.client.R
 import com.privategateway.client.ui.settings.AboutScreen
 import com.privategateway.client.ui.theme.PgTheme
+import com.privategateway.client.updates.InstallProblem
 import com.privategateway.client.updates.InstallStep
 import com.privategateway.client.updates.UpdateStatus
 import com.privategateway.client.updates.UpdatesView
@@ -27,8 +30,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.util.Locale
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** «Обновления» в «О программе» Android: проверка, «Доступно обновление», загрузка, установка и ее отказы — словами. */
 @RunWith(AndroidJUnit4::class)
@@ -187,6 +192,104 @@ class UpdatesCardTest {
         install.assertTextEquals(context.getString(R.string.android_update_installReady)).assertIsEnabled().performClick()
         assertEquals(1, installs)
         compose.onNodeWithTag("about.updates.bytes").assertDoesNotExist()
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `interrupted and rejected installs keep clear status and two compact actions for the saved apk`() {
+        var view by mutableStateOf(offer.copy(step = InstallStep.Ready, received = 300, total = 300, installProblem = InstallProblem.Interrupted))
+        var retry = 0
+        var system = 0
+        val links = Links()
+        compose.setContent {
+            CompositionLocalProvider(LocalUriHandler provides links) {
+                PgTheme {
+                    AboutScreen("26.10.21", {}, {}, {}, updates = view,
+                        onInstallUpdate = { retry++ }, onSystemInstallUpdate = { system++ }) {}
+                }
+            }
+        }
+
+        val state = compose.onNodeWithTag("about.updates.state")
+        state.assertTextEquals(context.getString(R.string.android_update_interrupted))
+        compose.onNodeWithTag("about.updates.install").assertTextEquals(context.getString(R.string.about_update_retry))
+            .assertHeightIsEqualTo(40.dp).performClick()
+        compose.onNodeWithTag("about.updates.system").assertTextEquals(context.getString(R.string.android_update_systemInstaller))
+            .assertHeightIsEqualTo(40.dp).performClick()
+        compose.onNodeWithTag("about.updates.check").assertDoesNotExist()
+        compose.onNodeWithTag("about.updates.site").assertDoesNotExist()
+        assertEquals(1, retry)
+        assertEquals(1, system)
+        assertEquals(emptyList(), links.opened)
+
+        view = view.copy(step = InstallStep.Failed, installProblem = InstallProblem.Rejected)
+        state.assertTextEquals(context.getString(R.string.android_update_rejected))
+        compose.onNodeWithTag("about.updates.system").assertIsEnabled()
+
+        view = view.copy(step = InstallStep.Allow)
+        state.assertTextEquals(context.getString(R.string.android_update_systemAllow))
+        compose.onNodeWithTag("about.updates.system").assertIsEnabled().performClick()
+        assertEquals(2, system, "возврат из разрешения сохраняет выбранный системный способ установки")
+    }
+
+    @Test
+    @Config(qualifiers = "ru-w320dp-h760dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `saved install recovery actions stay inside a narrow card without increasing their height`() {
+        assertRecoveryActionsFit()
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h760dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `english saved install recovery actions also fit a narrow card at the same height`() {
+        assertRecoveryActionsFit()
+    }
+
+    private fun assertRecoveryActionsFit() {
+        val view = offer.copy(step = InstallStep.Ready, received = 300, total = 300, installProblem = InstallProblem.Interrupted)
+        compose.setContent { PgTheme { AboutScreen("26.10.21", {}, {}, {}, updates = view) {} } }
+        val card = compose.onNodeWithTag("about.updates").fetchSemanticsNode().boundsInRoot
+        for (tag in listOf("about.updates.install", "about.updates.system")) {
+            val button = compose.onNodeWithTag(tag)
+            button.assertHeightIsEqualTo(40.dp)
+            val bounds = button.fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.left >= card.left && bounds.right <= card.right, "обе подписи должны помещаться в карточке")
+        }
+    }
+
+    @Test
+    fun `returning from install permission keeps the saved system installer action instead of forcing a session retry`() {
+        var view by mutableStateOf(offer.copy(step = InstallStep.Allow, received = 300, total = 300, installProblem = InstallProblem.Interrupted))
+        var sessions = 0
+        var system = 0
+        compose.setContent {
+            PgTheme {
+                AboutScreen("26.10.21", {}, {}, {}, updates = view,
+                    onInstallUpdate = { sessions++ }, onSystemInstallUpdate = { system++ }) {}
+            }
+        }
+        compose.onNodeWithTag("about.updates.state").assertTextEquals(context.getString(R.string.android_update_systemAllow))
+        compose.onNodeWithTag("about.updates.system").assertIsEnabled().performClick()
+        assertEquals(1, system)
+        assertEquals(0, sessions)
+        view = view.copy(received = 0)
+        compose.onNodeWithTag("about.updates.system").assertDoesNotExist()
+        view = view.copy(received = 300, installProblem = null)
+        compose.onNodeWithTag("about.updates.system").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a failed install without a complete local apk never offers the system installer`() {
+        var view by mutableStateOf(offer.copy(step = InstallStep.Failed, received = 0, total = 300, installProblem = InstallProblem.Rejected))
+        compose.setContent { PgTheme { AboutScreen("26.10.21", {}, {}, {}, updates = view) {} } }
+
+        compose.onNodeWithTag("about.updates.state").assertTextEquals(context.getString(R.string.android_update_failed))
+        compose.onNodeWithTag("about.updates.system").assertDoesNotExist()
+        compose.onNodeWithTag("about.updates.site").assertExists()
+        view = view.copy(received = 100)
+        compose.onNodeWithTag("about.updates.system").assertDoesNotExist()
+        compose.onNodeWithTag("about.updates.check").assertExists()
     }
 
     @Test

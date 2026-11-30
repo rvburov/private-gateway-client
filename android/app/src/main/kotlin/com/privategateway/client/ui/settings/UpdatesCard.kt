@@ -17,11 +17,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import com.privategateway.client.R
 import com.privategateway.client.core.text.TimeText
 import com.privategateway.client.ui.Texts
@@ -32,6 +36,7 @@ import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgSecondaryButton
 import com.privategateway.client.ui.theme.PgSpace
 import com.privategateway.client.ui.theme.PgType
+import com.privategateway.client.updates.InstallProblem
 import com.privategateway.client.updates.InstallStep
 import com.privategateway.client.updates.UpdateStatus
 import com.privategateway.client.updates.UpdatesView
@@ -41,19 +46,23 @@ import java.util.Locale
 /**
  * Карточка «Обновления» в «О программе» Android (доска 15): «Установлена последняя версия · проверено 15:42» или «Доступно
  * обновление 0.3.0» (рамка акцента) с главным из заметок и «Скачать и установить» — загрузка с полосой и мегабайтами,
- * сверка с подписанным манифестом и окно установки Android (рамка зеленая). Нет разрешения на установку — подсказка
- * (настройку открывает окно), файл не прошел проверку или Android не поставил — так и сказано, рядом «Скачать на сайте»
- * (страница скачивания). Проверяет приложение и само при показе окна, не чаще раза в 12 часов; «Проверить» — сразу. Без
+ * сверка с подписанным манифестом и окно установки Android (рамка зеленая). Нет разрешения — подсказка и настройка.
+ * После прерывания или отказа сохраненный проверенный APK предлагает «Повторить» и «Установщик Android»;
+ * без данных для продолжения или при неверном файле доступен сайт. Проверяет приложение и само при показе окна,
+ * не чаще раза в 12 часов; «Проверить» — сразу. Без
  * входа ленты нет — «Войдите в аккаунт».
  */
 @Composable
-internal fun UpdatesCard(view: UpdatesView, onCheck: () -> Unit, onInstall: () -> Unit = {}) {
+internal fun UpdatesCard(view: UpdatesView, onCheck: () -> Unit, onInstall: () -> Unit = {}, onSystemInstall: () -> Unit = {}) {
     val links = LocalUriHandler.current
     val offer = view.version?.takeIf { view.status == UpdateStatus.Available && !view.checking }
     val busy = view.checking || view.step in setOf(InstallStep.Downloading, InstallStep.Waiting, InstallStep.Verifying)
+    val problem = view.installProblem?.takeIf { view.step in setOf(InstallStep.None, InstallStep.Ready, InstallStep.Failed, InstallStep.Allow) }
+    val savedPackage = view.total > 0 && view.received == view.total
     // Рамка как у .up-card макета: есть предложение — accent.base, передано Android — status.success.line.
     val edge = when {
         offer == null -> PgColor.Line.Border
+        problem != null -> PgColor.Accent.Base
         view.step == InstallStep.Installing || view.step == InstallStep.Ready -> PgColor.Status.Success.Line
         else -> PgColor.Accent.Base
     }
@@ -69,9 +78,9 @@ internal fun UpdatesCard(view: UpdatesView, onCheck: () -> Unit, onInstall: () -
                 Progress(view)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(PgSpace.S)) {
+            UpdateActions {
                 if (offer != null) {
-                    val label = when (view.step) {
+                    val label = if (problem != null) R.string.about_update_retry else when (view.step) {
                         InstallStep.Downloading -> R.string.about_update_loading_button
                         InstallStep.Waiting -> R.string.about_update_waiting_button
                         InstallStep.Verifying -> R.string.about_update_verifying_button
@@ -87,7 +96,9 @@ internal fun UpdatesCard(view: UpdatesView, onCheck: () -> Unit, onInstall: () -
                     PgPrimaryButton(stringResource(label), "about.updates.install", onInstall, enabled = !busy)
                 }
 
-                if (offer != null && (view.step == InstallStep.BadFile || view.step == InstallStep.Failed)) {
+                if (offer != null && problem != null && savedPackage) {
+                    PgSecondaryButton(stringResource(R.string.android_update_systemInstaller), "about.updates.system", onSystemInstall)
+                } else if (offer != null && (view.step == InstallStep.BadFile || view.step == InstallStep.Failed)) {
                     if (view.step == InstallStep.Failed && view.received > 0) {
                         PgSecondaryButton(stringResource(R.string.about_updates_check), "about.updates.check", onCheck)
                     } else {
@@ -99,6 +110,34 @@ internal fun UpdatesCard(view: UpdatesView, onCheck: () -> Unit, onInstall: () -
                     PgSecondaryButton(stringResource(R.string.about_updates_check), "about.updates.check", onCheck, enabled = !busy)
                 }
             }
+        }
+    }
+}
+
+/** Кнопки измеряются по полной ширине карточки; при нехватке места переносится целое действие, а не его подпись. */
+@Composable
+private fun UpdateActions(content: @Composable () -> Unit) {
+    Layout(content = content, modifier = Modifier.fillMaxWidth()) { measurables, constraints ->
+        val gap = PgSpace.S.roundToPx()
+        val children = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        var x = 0
+        var y = 0
+        var rowHeight = 0
+        var width = 0
+        val positions = children.map { child ->
+            if (x > 0 && x + child.width > constraints.maxWidth) {
+                x = 0
+                y += rowHeight + gap
+                rowHeight = 0
+            }
+            val position = IntOffset(x, y)
+            width = width.coerceAtLeast(x + child.width)
+            rowHeight = rowHeight.coerceAtLeast(child.height)
+            x += child.width + gap
+            position
+        }
+        layout(constraints.constrainWidth(width), constraints.constrainHeight(y + rowHeight)) {
+            children.forEachIndexed { index, child -> child.placeRelative(positions[index]) }
         }
     }
 }
@@ -120,16 +159,32 @@ private fun caption(view: UpdatesView): String {
             stringResource(R.string.about_updates_upToDate, checked ?: "—")
         }
         UpdateStatus.Failed -> stringResource(R.string.about_updates_failed)
-        UpdateStatus.Available -> when (view.step) {
-            InstallStep.None -> stringResource(R.string.about_update_available, version)
-            InstallStep.Downloading -> stringResource(R.string.android_update_downloading, version)
-            InstallStep.Waiting -> stringResource(R.string.android_update_waiting)
-            InstallStep.Verifying -> stringResource(R.string.android_update_verifying)
-            InstallStep.Ready -> stringResource(R.string.android_update_ready)
-            InstallStep.Installing -> stringResource(R.string.android_update_confirmation)
-            InstallStep.Allow -> stringResource(R.string.android_update_allow)
-            InstallStep.BadFile -> stringResource(R.string.android_update_badFile)
-            InstallStep.Failed -> stringResource(if (view.received in 1 until view.total) R.string.about_update_paused else R.string.android_update_failed)
+        UpdateStatus.Available -> when {
+            view.step == InstallStep.Allow -> stringResource(
+                if (view.installProblem != null && view.total > 0 && view.received == view.total) R.string.android_update_systemAllow
+                else R.string.android_update_allow,
+            )
+            view.installProblem != null && view.step in setOf(InstallStep.None, InstallStep.Ready, InstallStep.Failed) -> {
+                val savedPackage = view.total > 0 && view.received == view.total
+                stringResource(
+                    if (!savedPackage) R.string.android_update_failed
+                    else when (view.installProblem) {
+                        InstallProblem.Interrupted -> R.string.android_update_interrupted
+                        InstallProblem.Rejected -> R.string.android_update_rejected
+                    },
+                )
+            }
+            else -> when (view.step) {
+                InstallStep.None -> stringResource(R.string.about_update_available, version)
+                InstallStep.Downloading -> stringResource(R.string.android_update_downloading, version)
+                InstallStep.Waiting -> stringResource(R.string.android_update_waiting)
+                InstallStep.Verifying -> stringResource(R.string.android_update_verifying)
+                InstallStep.Ready -> stringResource(R.string.android_update_ready)
+                InstallStep.Installing -> stringResource(R.string.android_update_confirmation)
+                InstallStep.Allow -> stringResource(R.string.android_update_allow)
+                InstallStep.BadFile -> stringResource(R.string.android_update_badFile)
+                InstallStep.Failed -> stringResource(if (view.received in 1 until view.total) R.string.about_update_paused else R.string.android_update_failed)
+            }
         }
     }
 }

@@ -23,6 +23,9 @@ packages/
 [Pp]ublish/
 *.[Pp]ublish.xml
 [Dd]ebug/
+# Исходники диагностического Android-приложения — не результат сборки.
+!android/app/src/debug/
+!android/app/src/debug/**
 [Rr]elease/
 TestResults/
 *.coverage

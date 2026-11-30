@@ -465,6 +465,7 @@ fun AppScreen(
                             updates = updates,
                             onCheckUpdates = settings::checkUpdates,
                             onInstallUpdate = settings::installUpdate,
+                            onSystemInstallUpdate = settings::installUpdateWithSystem,
                             onAboutShown = settings::aboutShown,
                             backup = { back ->
                                 if (backups != null) {

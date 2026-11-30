@@ -94,6 +94,7 @@ fun SettingsScreen(
     updates: UpdatesView = UpdatesView(),
     onCheckUpdates: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
+    onSystemInstallUpdate: () -> Unit = {},
     onAboutShown: () -> Unit = {},
     backup: @Composable (onBack: () -> Unit) -> Unit = {},
     account: AccountInfo? = null,
@@ -169,6 +170,7 @@ fun SettingsScreen(
                 updates = updates,
                 onCheckUpdates = onCheckUpdates,
                 onInstallUpdate = onInstallUpdate,
+                onSystemInstallUpdate = onSystemInstallUpdate,
                 onShown = onAboutShown,
             ) {
                 page = SettingsPage.Main

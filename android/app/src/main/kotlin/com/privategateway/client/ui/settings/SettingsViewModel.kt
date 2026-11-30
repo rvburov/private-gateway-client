@@ -54,6 +54,11 @@ class SettingsViewModel @Inject constructor(
         appUpdates.install()
     }
 
+    /** Проверенный сохраненный APK — в штатный установщик Android по явному нажатию. */
+    fun installUpdateWithSystem() {
+        appUpdates.installWithSystem()
+    }
+
     /** Открыта «О программе»: проверить, если пора (как при показе окна). */
     fun aboutShown() {
         appUpdates.windowShown()
