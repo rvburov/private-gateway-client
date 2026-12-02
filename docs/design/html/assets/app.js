@@ -277,13 +277,45 @@
       var w = el.clientWidth || 440;
       svg.setAttribute("viewBox", "0 0 " + w + " 150");
       path.setAttribute("d", islandPath(w, sideVar));
+      if (frameDevice === "android") { updateAndroidIslandPadding(el.closest(".pg-app")); }
     }
     resize();
     new ResizeObserver(resize).observe(el);
   }
 
+  // В HTML верхняя кромка контура на 22 px ниже SVG-box: меряем видимую геометрию, как внешний Box Compose.
+  function updateAndroidIslandPadding(app) {
+    if (!app || !app.isConnected) { return; }
+    var bottom = app.getBoundingClientRect().bottom, top = bottom, found = false;
+    app.querySelectorAll(".pg-island").forEach(function (island) {
+      var path = island.querySelector("svg path"), power = island.querySelector(".power-wrap");
+      if (!path || !path.getBoundingClientRect().height) { return; }
+      top = Math.min(top, path.getBoundingClientRect().top, power.getBoundingClientRect().top);
+      found = true;
+    });
+    if (!found) { return; }
+    var gap = parseFloat(getComputedStyle(app).getPropertyValue("--pg-space-l"));
+    app.style.setProperty("--android-island-content-padding", Math.ceil(bottom - top + gap) + "px");
+    if (app.dataset.androidScroll === "end" && !app._scrollEndQueued) {
+      app._scrollEndQueued = true;
+      document.fonts.ready.then(function () {
+        requestAnimationFrame(function () {
+          app.querySelectorAll(".pg-page, .sv-scroll").forEach(function (page) { page.scrollTop = page.scrollHeight; });
+        });
+      });
+    }
+  }
+
   // Состояние защиты: щит, подпись под ним, знак, показ блоков [data-show-state]
-  function applyState(root, state) {
+  function applyState(root, state, options) {
+    var frame = root.closest(".pg-frame");
+    var android = frame && frame.dataset.device === "android";
+    if (!android) {
+      delete root.dataset.networkOffline;
+    } else if (options && typeof options.offline === "boolean") {
+      root.dataset.networkOffline = options.offline ? "true" : "false";
+    }
+    var offline = android && root.dataset.networkOffline === "true";
     root.dataset.state = state;
     var info = STATE[state] || STATE.off;
     root.querySelectorAll('[data-role="state-label"]').forEach(function (l) { l.textContent = info.label; });
@@ -305,7 +337,34 @@
       scope.querySelectorAll("[data-ip-country]").forEach(function (flag) { flag.hidden = !measured || !visible; });
     });
     root.querySelectorAll("[data-show-state]").forEach(function (el) {
-      el.hidden = el.dataset.showState.split(/\s+/).indexOf(state) < 0;
+      // Состояние туннеля может остаться Connected при потере сети: в строке это только выбранный профиль.
+      var rowState = offline && state === "connected" && el.closest(".sv-row") ? "off" : state;
+      el.hidden = el.dataset.showState.split(/\s+/).indexOf(rowState) < 0;
+    });
+    // Смена ОС в том же DOM снимает только собственные Android-замены, не меняя обычные строки других платформ.
+    root.querySelectorAll(".sv-row > .segment").forEach(function (row) {
+      var offlineConnection = android && offline && state === "connected";
+      row.querySelectorAll(".sv-tag:not([data-show-state])").forEach(function (tag) {
+        if (offlineConnection) {
+          if (tag._onlineLabel === undefined) { tag._onlineLabel = tag.textContent; }
+          tag.textContent = "выбран";
+        } else if (tag._onlineLabel !== undefined) {
+          tag.textContent = tag._onlineLabel;
+          delete tag._onlineLabel;
+        }
+      });
+      row.querySelectorAll(".latency.bad, .latency.down").forEach(function (latency) {
+        if (offlineConnection) {
+          if (!latency._onlineDisplay) {
+            latency._onlineDisplay = { value: latency.style.getPropertyValue("display"), priority: latency.style.getPropertyPriority("display") };
+          }
+          latency.style.setProperty("display", "inline");
+        } else if (latency._onlineDisplay) {
+          if (latency._onlineDisplay.value) { latency.style.setProperty("display", latency._onlineDisplay.value, latency._onlineDisplay.priority); }
+          else { latency.style.removeProperty("display"); }
+          delete latency._onlineDisplay;
+        }
+      });
     });
   }
 
@@ -354,6 +413,7 @@
     var frame = document.createElement("div");
     frame.className = "pg-frame " + (phone ? "is-phone" : "is-window");
     frame.dataset.device = dev;
+    if (dev === "android") { frame.dataset.androidNavigation = screen.dataset.androidNavigation || "gesture"; }
     if (!phone) {
       var bar = document.createElement("div");
       bar.className = "pg-titlebar";
@@ -379,13 +439,16 @@
     var app = document.createElement("div");
     app.className = "pg-app";
     app.dataset.stateRoot = "";
+    if (dev === "android" && screen.dataset.androidScroll) { app.dataset.androidScroll = screen.dataset.androidScroll; }
     app.innerHTML = '<div class="pg-blob"></div><div class="pg-glass"></div>';
     while (screen.firstChild) { app.appendChild(screen.firstChild); }
     if (screen.style.height) { app.style.height = screen.style.height; }
     frame.appendChild(app);
     if (phone) {
+      var systemNavigation = dev === "android" && frame.dataset.androidNavigation === "buttons" ?
+        '<div class="pg-system-buttons" aria-hidden="true"><span class="recent"></span><span class="home"></span><span class="back"></span></div>' : '<div class="pg-homebar"></div>';
       frame.insertAdjacentHTML("beforeend", '<div class="pg-statusbar"><span>9:41</span><span class="pg-statusbar-icons"></span></div>' +
-        '<div class="pg-notch"></div><div class="pg-homebar"></div>');
+        '<div class="pg-notch"></div>' + systemNavigation);
       var icons = frame.querySelector(".pg-statusbar-icons");
       icons.appendChild(icon("Net.Mobile", null, "2"));
       icons.appendChild(icon("Net.WiFi", null, "2"));
@@ -395,6 +458,10 @@
     app.querySelectorAll("[data-external-proxy]").forEach(function (form) { updateExternalProxy(form, false); });
     app.querySelectorAll("[data-login]").forEach(updateLogin);
     app.querySelectorAll(".pg-island").forEach(function (island) { buildIsland(island, dev); });
+    if (dev === "android") {
+      new MutationObserver(function () { updateAndroidIslandPadding(app); })
+        .observe(frame, { attributes: true, attributeFilter: ["data-android-navigation", "style"] });
+    }
     applyState(app, screen.dataset.state || "connected");
     updateExternalProxyPower(app);
     if (screen.dataset.powerTarget) {

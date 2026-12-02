@@ -69,6 +69,7 @@ import com.privategateway.client.core.servers.ServerItem
 import com.privategateway.client.core.vpn.CaptivePause
 import com.privategateway.client.core.vpn.TunnelErrors
 import com.privategateway.client.core.vpn.TunnelState
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.ChipLook
 import com.privategateway.client.ui.MainUi
 import com.privategateway.client.ui.OfflinePhase
@@ -141,7 +142,7 @@ fun HomeScreen(
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .padding(horizontal = PgSpace.WindowSideMobile)
-            .padding(bottom = PgLayout.ScrollBottomPadding),
+            .padding(bottom = LocalIslandContentPadding.current),
         verticalArrangement = Arrangement.spacedBy(PgSpace.M),
     ) {
         Header(onAdd)

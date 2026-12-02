@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.privategateway.client.BuildConfig
 import com.privategateway.client.R
 import com.privategateway.client.core.account.AccountApi
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgColor
 import com.privategateway.client.ui.theme.PgIcon
@@ -90,7 +91,7 @@ fun AboutScreen(
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .padding(horizontal = PgSpace.WindowSideMobile)
-            .padding(bottom = PgLayout.ScrollBottomPadding)
+            .padding(bottom = LocalIslandContentPadding.current)
             .testTag("about"),
     ) {
         PgPageHeader(stringResource(R.string.settings_adv_about_title), onBack)

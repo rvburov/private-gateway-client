@@ -71,6 +71,7 @@ import com.privategateway.client.core.servers.ServerListQuery
 import com.privategateway.client.core.servers.ServerListTab
 import com.privategateway.client.core.servers.ServerSort
 import com.privategateway.client.core.vpn.TunnelState
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.MainUi
 import com.privategateway.client.ui.theme.CountryFlag
 import com.privategateway.client.ui.theme.Overline
@@ -81,7 +82,6 @@ import com.privategateway.client.ui.theme.PgBadgeKind
 import com.privategateway.client.ui.theme.PgIconButton
 import com.privategateway.client.ui.theme.PgIcon
 import com.privategateway.client.ui.theme.PgIcons
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgRadius
 import com.privategateway.client.ui.theme.PgSecondaryButton
@@ -141,7 +141,7 @@ fun ServersScreen(ui: MainUi, query: ServerListQuery, actions: ServersActions, l
                     start = PgSpace.WindowSideMobile,
                     top = PgSpace.L,
                     end = PgSpace.WindowSideMobile,
-                    bottom = PgLayout.ScrollBottomPadding,
+                    bottom = LocalIslandContentPadding.current,
                 ),
                 verticalArrangement = Arrangement.spacedBy(PgSpace.Xs),
             ) {
@@ -154,8 +154,8 @@ fun ServersScreen(ui: MainUi, query: ServerListQuery, actions: ServersActions, l
                         ServerRow(
                             server,
                             selected = server.id == ui.selectedId,
-                            // «активен» — только когда защита идет через этот сервер; в подключении и переподключении — «выбран».
-                            connected = ui.status.state == TunnelState.Connected && ui.status.serverId == server.id,
+                            // При потере сети Android может сохранить Connected: это еще не работающий активный профиль.
+                            connected = ui.status.state == TunnelState.Connected && !ui.status.offline && ui.status.serverId == server.id,
                             onSelect = { actions.select(server.id) },
                             onMore = { actions.open(server.id) },
                             check = latencyChecks?.get(server.id),
@@ -534,7 +534,7 @@ private fun ServerRow(server: ServerItem, selected: Boolean, connected: Boolean,
                 )
             }
 
-            LatencyText(server, Modifier.widthIn(min = 52.dp), RowLatency, check, checkFreshness, now)
+            LatencyText(server, Modifier.widthIn(min = 52.dp), RowLatency, check, checkFreshness, now, connected)
         }
 
         MoreButton(server.title, Modifier.align(Alignment.CenterEnd).padding(end = PgSpace.Xs).testTag("more.${server.id}"), onMore)
@@ -596,8 +596,11 @@ internal fun latencyReason(latency: Latency?): Int? = when (latency?.failure) {
 }
 
 @Composable
-fun LatencyText(server: ServerItem, modifier: Modifier = Modifier, style: TextStyle = PgType.Mono, check: LatencyCheck? = null, checkFreshness: Boolean = false, now: Long = System.currentTimeMillis()) {
+fun LatencyText(server: ServerItem, modifier: Modifier = Modifier, style: TextStyle = PgType.Mono, check: LatencyCheck? = null, checkFreshness: Boolean = false, now: Long = System.currentTimeMillis(), connected: Boolean = false) {
     val kind = LatencyKind.of(server.latency)
+    // Отдельная проба может не пройти, когда действующий туннель через этот профиль работает.
+    // Ее отказ остается в данных; строка не выдает его за текущее отсутствие связи активного VPN.
+    if (connected && kind == LatencyKind.NoAnswer) return
     val ms = server.latency?.ms
     val (text, color) = when (kind) {
         LatencyKind.Good -> "$ms ${stringResource(R.string.unit_ms)}" to PgColor.Status.Success.Text

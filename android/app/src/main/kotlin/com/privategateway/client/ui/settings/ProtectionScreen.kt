@@ -41,12 +41,12 @@ import com.privategateway.client.core.settings.TunnelSettings
 import com.privategateway.client.core.vpn.SystemVpn
 import com.privategateway.client.core.vpn.SystemVpnSource
 import com.privategateway.client.core.vpn.SystemVpnView
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgColor
 import com.privategateway.client.ui.theme.PgIcon
 import com.privategateway.client.ui.theme.PgIcons
 import com.privategateway.client.ui.theme.PgInput
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgMenu
 import com.privategateway.client.ui.theme.PgMenuOption
 import com.privategateway.client.ui.theme.PgPageHeader
@@ -89,7 +89,7 @@ fun ProtectionScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = PgLayout.ScrollBottomPadding),
+                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = LocalIslandContentPadding.current),
         ) {
             GroupTitle(stringResource(R.string.prot_group_ks), top = 0.dp)
             PgCard(Modifier.fillMaxWidth(), contentPadding = GroupPadding) {

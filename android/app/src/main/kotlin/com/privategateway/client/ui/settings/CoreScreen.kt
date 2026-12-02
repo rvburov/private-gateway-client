@@ -34,10 +34,10 @@ import com.privategateway.client.core.settings.CoreLogLevel
 import com.privategateway.client.core.settings.TlsFingerprint
 import com.privategateway.client.core.settings.TunnelSettings
 import com.privategateway.client.core.vpn.ReconnectPolicy
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgColor
 import com.privategateway.client.ui.theme.PgInput
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgMenu
 import com.privategateway.client.ui.theme.PgMenuOption
 import com.privategateway.client.ui.theme.PgPageHeader
@@ -83,7 +83,7 @@ fun CoreScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = PgLayout.ScrollBottomPadding),
+                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = LocalIslandContentPadding.current),
         ) {
             GroupTitle(stringResource(R.string.core_group_core), top = 0.dp)
             PgCard(Modifier.fillMaxWidth(), contentPadding = CoreCard) {

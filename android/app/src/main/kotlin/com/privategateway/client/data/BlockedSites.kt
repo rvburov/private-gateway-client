@@ -2,6 +2,7 @@ package com.privategateway.client.data
 
 import android.os.ParcelFileDescriptor
 import com.privategateway.client.core.settings.SitePattern
+import com.privategateway.client.vpn.CoreLogDiagnostic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,7 +81,12 @@ class BlockedSites @Inject constructor() {
  * Канал действует для любого ядра: runtime-ошибка extra не может обойти маскировку через GoLog. Для истории внутренний
  * уровень повышается до Info только при правилах блока. Канал снимается после остановки ядра.
  */
-class BlockedAccess(private val history: BlockedSites, private val scope: CoroutineScope, private val warning: (Boolean) -> Unit = {}) {
+class BlockedAccess(
+    private val history: BlockedSites,
+    private val scope: CoroutineScope,
+    private val pipeFactory: () -> Array<ParcelFileDescriptor> = { ParcelFileDescriptor.createPipe() },
+    private val warning: (CoreLogDiagnostic) -> Unit = {},
+) {
     private var writer: ParcelFileDescriptor? = null
     private var reader: ParcelFileDescriptor? = null
     private var job: Job? = null
@@ -88,7 +94,7 @@ class BlockedAccess(private val history: BlockedSites, private val scope: Corout
     fun configure(json: String, enabled: Boolean): String {
         close()
         return try {
-            val pipe = ParcelFileDescriptor.createPipe()
+            val pipe = pipeFactory()
             reader = pipe[0]
             writer = pipe[1]
             val root = JSONObject(json)
@@ -96,23 +102,14 @@ class BlockedAccess(private val history: BlockedSites, private val scope: Corout
             log.put("error", "/proc/self/fd/${pipe[1].fd}")
             log.put("access", "none")
             val requestedLevel = log.optString("loglevel")
-            val showWarnings = requestedLevel in setOf("debug", "info", "warning")
-            val showErrors = requestedLevel != "none"
             if (enabled && requestedLevel != "debug") log.put("loglevel", "info")
             log.put("dnsLog", false)
             val epoch = history.begin()
+            val receiver = CoreLogReader(history, epoch, enabled, requestedLevel, warning)
             job = scope.launch(Dispatchers.IO) {
                 runCatching {
                     ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).bufferedReader().useLines { lines ->
-                        lines.forEach { line ->
-                            if (enabled) history.record(line, epoch)
-                            // Ни маршрут сайта, ни остальные внутренние Info/Debug не попадают в общий журнал.
-                            // Для сбоев остается категория без адресов и имен сайтов.
-                            if (!line.contains("taking detour [") && !line.contains("accepted ")) {
-                                if (showErrors && line.contains("[Error]")) warning(true)
-                                else if (showWarnings && line.contains("[Warning]")) warning(false)
-                            }
-                        }
+                        lines.forEach(receiver::accept)
                     }
                 }
             }
@@ -137,5 +134,27 @@ class BlockedAccess(private val history: BlockedSites, private val scope: Corout
         reader = null
         job?.cancel()
         job = null
+    }
+}
+
+/** Граница native-строки: история видит прежний вход, общий журнал — только закрытую диагностическую категорию. */
+internal class CoreLogReader(
+    private val history: BlockedSites,
+    private val epoch: Long,
+    private val enabled: Boolean,
+    requestedLevel: String,
+    private val warning: (CoreLogDiagnostic) -> Unit,
+) {
+    private val showWarnings = requestedLevel in setOf("debug", "info", "warning")
+    private val showErrors = requestedLevel != "none"
+
+    fun accept(line: String) {
+        if (enabled) history.record(line, epoch)
+        // Записи маршрутов остаются только в истории блокировок, без адресов в общем журнале.
+        if (line.contains("taking detour [") || line.contains("accepted ")) return
+        val diagnostic = CoreLogDiagnostic.parse(line) ?: return
+        if (diagnostic.level == CoreLogDiagnostic.Level.Error && showErrors ||
+            diagnostic.level == CoreLogDiagnostic.Level.Warning && showWarnings
+        ) warning(diagnostic)
     }
 }

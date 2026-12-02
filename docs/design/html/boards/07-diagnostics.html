@@ -73,6 +73,10 @@
 </style>
 </head>
 <body>
+<p class="pg-board-note">Android: первый пример открыт внизу с трехкнопочной навигацией; последняя строка журнала
+  поднимается над островком с зазором. Журнал показывает только фиксированные причину, этап и область ошибки:
+  «core timeout», «core tls», «core unknown»; ERR/WRN остаются отдельной колонкой. Исходные адреса, сайты и строки
+  ядра не выводятся. Ошибка отдельного запроса не объявляется остановкой VPN; неизвестная причина остается unknown.</p>
 <p class="pg-board-note">Проверка и логи (CheckPage программы). Шапка стоит, содержимое прокручивается под островком. «Проверить» —
   стрелка крутится, «Экспорт отчета» сохраняет обезличенный отчет. На macOS отчет также содержит только количества
   зашифрованных записей и отложенной очистки, состояние общего ключа; его экспорт не читает секреты и не запрашивает пароль.
@@ -85,7 +89,7 @@
 
 <div class="pg-screens">
   <!-- ===================== Защищено ===================== -->
-  <section class="pg-screen" data-state="connected" data-caption="Защищено: результаты проверок">
+  <section class="pg-screen" data-state="connected" data-android-navigation="buttons" data-android-scroll="end" data-caption="Защищено: результаты проверок">
     <div class="check-header"><span class="t-h1">Проверка</span></div>
     <div class="pg-page">
       <div class="check-body">
@@ -224,7 +228,7 @@
 
         <!-- Журнал службы: новые записи сверху, секреты и адреса скрыты -->
         <div class="pg-row journal-head"><span class="t-overline pg-grow">Журнал</span><span class="t-caption">секреты скрыты</span></div>
-        <div class="card log">
+        <div class="card log" data-os="desktop ios">
           <div><span class="t-muted">15:42:12</span>  <span class="lv warn">WRN</span>  checks done  ok=8  warning=1</div>
           <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  tunnel up  server «Нидерланды 01»</div>
           <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  killswitch on  allow=***.*.***.**</div>
@@ -232,6 +236,13 @@
           <div><span class="t-muted">15:42:09</span>  <span class="lv">INF</span>  connect  server «Нидерланды 01»  mode=vpn</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  net up  wifi «***»  v4+v6</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  service started  ipc=ok</div>
+        </div>
+        <div class="card log" data-os="android">
+          <div><span class="t-muted">15:42:12</span>  <span class="lv err">ERR</span>  core timeout  stage=outbound scope=request</div>
+          <div><span class="t-muted">15:42:11</span>  <span class="lv warn">WRN</span>  core tls  stage=transport scope=request</div>
+          <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  tunnel up  lockdown=false</div>
+          <div><span class="t-muted">15:42:09</span>  <span class="lv">INF</span>  start probe  try=1 answered ms=412</div>
+          <div><span class="t-muted">15:42:08</span>  <span class="lv">INF</span>  connect  mode=vpn</div>
         </div>
       </div>
       <div class="pg-page-end"></div>
@@ -374,13 +385,19 @@
 
         <!-- Журнал службы: новые записи сверху, секреты и адреса скрыты -->
         <div class="pg-row journal-head"><span class="t-overline pg-grow">Журнал</span><span class="t-caption">секреты скрыты</span></div>
-        <div class="card log">
+        <div class="card log" data-os="desktop ios">
           <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  tunnel up  server «Нидерланды 01»</div>
           <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  killswitch on  allow=***.*.***.**</div>
           <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  route v4/v6 default -&gt; tun</div>
           <div><span class="t-muted">15:42:09</span>  <span class="lv">INF</span>  connect  server «Нидерланды 01»  mode=vpn</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  net up  wifi «***»  v4+v6</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  service started  ipc=ok</div>
+        </div>
+        <div class="card log" data-os="android">
+          <div><span class="t-muted">15:42:12</span>  <span class="lv err">ERR</span>  core unknown  stage=unknown scope=unknown</div>
+          <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  tunnel up  lockdown=false</div>
+          <div><span class="t-muted">15:42:09</span>  <span class="lv">INF</span>  start probe  try=1 answered ms=412</div>
+          <div><span class="t-muted">15:42:08</span>  <span class="lv">INF</span>  connect  mode=vpn</div>
         </div>
       </div>
       <div class="pg-page-end"></div>
@@ -528,7 +545,7 @@
 
         <!-- Журнал службы: новые записи сверху, секреты и адреса скрыты -->
         <div class="pg-row journal-head"><span class="t-overline pg-grow">Журнал</span><span class="t-caption">секреты скрыты</span></div>
-        <div class="card log">
+        <div class="card log" data-os="desktop ios">
           <div><span class="t-muted">15:47:31</span>  <span class="lv warn">WRN</span>  checks done  ok=5  warning=1</div>
           <div><span class="t-muted">15:47:28</span>  <span class="lv warn">WRN</span>  server «Нидерланды 01» not responding  traffic blocked, waiting for user</div>
           <div><span class="t-muted">15:47:12</span>  <span class="lv">INF</span>  connect  server «Нидерланды 01»  mode=vpn</div>
@@ -536,6 +553,13 @@
           <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  killswitch on  allow=***.*.***.**</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  net up  wifi «***»  v4+v6</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  service started  ipc=ok</div>
+        </div>
+        <div class="card log" data-os="android">
+          <div><span class="t-muted">15:47:31</span>  <span class="lv warn">WRN</span>  no answer through the tunnel  reconnecting attempt=1</div>
+          <div><span class="t-muted">15:47:28</span>  <span class="lv err">ERR</span>  core timeout  stage=outbound scope=request</div>
+          <div><span class="t-muted">15:47:12</span>  <span class="lv">INF</span>  reconnect  attempt=1</div>
+          <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  tunnel up  lockdown=false</div>
+          <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  connect  mode=vpn</div>
         </div>
       </div>
       <div class="pg-page-end"></div>
@@ -704,7 +728,7 @@
 
         <!-- Журнал службы: новые записи сверху, секреты и адреса скрыты -->
         <div class="pg-row journal-head"><span class="t-overline pg-grow">Журнал</span><span class="t-caption">секреты скрыты</span></div>
-        <div class="card log">
+        <div class="card log" data-os="desktop ios">
           <div><span class="t-muted">15:52:04</span>  <span class="lv warn">WRN</span>  checks done  ok=1  warning=1</div>
           <div><span class="t-muted">15:51:58</span>  <span class="lv">INF</span>  tunnel down  route restored  killswitch off</div>
           <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  tunnel up  server «Нидерланды 01»</div>
@@ -712,6 +736,13 @@
           <div><span class="t-muted">15:42:09</span>  <span class="lv">INF</span>  connect  server «Нидерланды 01»  mode=vpn</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  net up  wifi «***»  v4+v6</div>
           <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  service started  ipc=ok</div>
+        </div>
+        <div class="card log" data-os="android">
+          <div><span class="t-muted">15:52:04</span>  <span class="lv">INF</span>  tunnel down</div>
+          <div><span class="t-muted">15:51:58</span>  <span class="lv warn">WRN</span>  core reset  stage=transport scope=request</div>
+          <div><span class="t-muted">15:42:10</span>  <span class="lv">INF</span>  tunnel up  lockdown=false</div>
+          <div><span class="t-muted">15:42:09</span>  <span class="lv">INF</span>  connect  mode=vpn</div>
+          <div><span class="t-muted">15:41:50</span>  <span class="lv">INF</span>  network changed</div>
         </div>
       </div>
       <div class="pg-page-end"></div>

@@ -21,10 +21,10 @@ import com.privategateway.client.core.settings.TunnelSettings
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.inspect.CheckUi
 import com.privategateway.client.inspect.InspectorUi
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgColor
 import com.privategateway.client.ui.theme.PgInput
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgPageHeader
 import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgSpace
@@ -41,7 +41,7 @@ fun LabScreen(page: CheckPage, inspector: InspectorUi, check: CheckUi, tunnel: T
         Column(Modifier.padding(horizontal = PgSpace.WindowSideMobile)) { PgPageHeader(stringResource(title), onBack) }
         Column(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                .padding(start = PgSpace.WindowSideMobile, end = PgSpace.WindowSideMobile, bottom = PgLayout.ScrollBottomPadding),
+                .padding(start = PgSpace.WindowSideMobile, end = PgSpace.WindowSideMobile, bottom = LocalIslandContentPadding.current),
             verticalArrangement = Arrangement.spacedBy(PgSpace.L),
         ) {
             Note(stringResource(R.string.android_lab_note))

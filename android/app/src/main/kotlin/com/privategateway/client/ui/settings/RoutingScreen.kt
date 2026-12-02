@@ -71,6 +71,7 @@ import com.privategateway.client.data.BlockedSite
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.theme.LocalPgToast
 import com.privategateway.client.ui.theme.Overline
 import com.privategateway.client.ui.theme.PgCard
@@ -81,7 +82,6 @@ import com.privategateway.client.ui.theme.PgDialog
 import com.privategateway.client.ui.theme.PgIcon
 import com.privategateway.client.ui.theme.PgIcons
 import com.privategateway.client.ui.theme.PgInput
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgPageHeader
 import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgRadius
@@ -144,7 +144,7 @@ fun RoutingScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = PgLayout.ScrollBottomPadding),
+                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = LocalIslandContentPadding.current),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             ModeCard(routing.mode) {

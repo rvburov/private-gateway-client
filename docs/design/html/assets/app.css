@@ -112,6 +112,8 @@ input, textarea { font: inherit; color: inherit; }
   background: var(--pg-color-bg-window);
 }
 .pg-frame[data-device="android"].is-phone { width: 412px; height: 892px; border-radius: 34px; }
+.pg-frame[data-device="android"].is-phone { --android-navigation-inset: 24px; }
+.pg-frame[data-device="android"][data-android-navigation="buttons"] { --android-navigation-inset: 48px; }
 .pg-frame.is-phone .pg-app { height: 100%; }
 .pg-statusbar {
   position: absolute; z-index: 90; top: 0; left: 0; right: 0; height: 50px; padding: 16px 30px 0 36px;
@@ -127,6 +129,12 @@ input, textarea { font: inherit; color: inherit; }
 .pg-homebar { position: absolute; z-index: 90; bottom: 8px; left: 50%; width: 134px; height: 5px; margin-left: -67px; border-radius: 3px;
   background: var(--pg-color-text-primary); pointer-events: none; }
 .pg-frame[data-device="android"] .pg-homebar { width: 108px; height: 4px; margin-left: -54px; bottom: 10px; }
+.pg-system-buttons { position: absolute; z-index: 90; inset: auto 0 0; height: var(--android-navigation-inset);
+  display: flex; align-items: center; justify-content: space-evenly; color: var(--pg-color-text-muted); pointer-events: none; }
+.pg-system-buttons > span { width: 16px; height: 16px; }
+.pg-system-buttons > .recent { border: 2px solid currentColor; border-radius: 2px; }
+.pg-system-buttons > .home { border: 2px solid currentColor; border-radius: 50%; }
+.pg-system-buttons > .back { background: currentColor; clip-path: polygon(0 50%, 100% 0, 100% 100%); }
 
 /* ---------- Окно программы: фон с пятнами под стеклом ---------- */
 .pg-app { position: relative; overflow: hidden; overflow: clip; background: var(--pg-color-bg-window); isolation: isolate; }
@@ -149,6 +157,10 @@ input, textarea { font: inherit; color: inherit; }
 .pg-frame[data-device="android"].is-phone .pg-page { top: 32px; }
 .pg-page::-webkit-scrollbar { display: none; }
 .pg-page > .pg-page-end { height: var(--pg-layout-scroll-bottom-padding); }
+/* Android: общий резерв измеряется по области островка и системной навигации, как в Compose. */
+.pg-frame[data-device="android"].is-phone .pg-page-end {
+  flex: none; height: max(var(--pg-layout-scroll-bottom-padding), var(--android-island-content-padding, var(--pg-layout-scroll-bottom-padding)));
+}
 .pg-page[hidden] { display: none; }
 .pg-pad { padding-left: var(--side); padding-right: var(--side); }
 .pg-stack { display: flex; flex-direction: column; }
@@ -403,6 +415,7 @@ textarea.input { padding: 10px 12px; min-height: 96px; resize: none; line-height
 /* ---------- Островок навигации и кнопка-щит ---------- */
 .pg-island { position: absolute; z-index: 40; left: 0; right: 0; bottom: 0; height: 150px; pointer-events: none; }
 .pg-frame.is-phone .pg-island { bottom: 18px; }
+.pg-frame[data-device="android"].is-phone .pg-island { bottom: var(--android-navigation-inset); }
 .pg-island > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;
   filter: drop-shadow(var(--pg-shadow-island)); }
 .pg-island > svg path { fill: var(--pg-color-surface-solid); stroke: var(--pg-color-line-divider); stroke-width: 1; }
@@ -498,6 +511,9 @@ textarea.input { padding: 10px 12px; min-height: 96px; resize: none; line-height
 .fav.on .pg-icon path { fill: var(--pg-color-favorite-fill); }
 .latency.good { color: var(--pg-color-status-success-text); } .latency.mid, .latency.slow { color: var(--pg-color-text-muted); }
 .latency.bad, .latency.down { color: var(--pg-color-status-warning-text); } .latency.none { color: var(--pg-color-text-muted); }
+/* У текущего Android-туннеля метка «активен» не сопровождается отказом отдельной пробы; число не подставляется. */
+.pg-frame[data-device="android"] .pg-app[data-state="connected"] .sv-row > .segment.on > .latency.bad,
+.pg-frame[data-device="android"] .pg-app[data-state="connected"] .sv-row > .segment.on > .latency.down { display: none; }
 
 /* Журнал и код */
 .log { font-family: var(--font-mono); font-size: var(--pg-type-caption-size); line-height: 1.5; padding: 10px 12px; border-radius: var(--pg-radius-input);

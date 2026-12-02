@@ -60,6 +60,7 @@ import com.privategateway.client.core.text.Plural
 import com.privategateway.client.core.text.TimeText
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.data.GroupItem
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.MainUi
 import com.privategateway.client.ui.Texts
 import com.privategateway.client.ui.theme.Overline
@@ -71,7 +72,6 @@ import com.privategateway.client.ui.theme.PgHeaderAction
 import com.privategateway.client.ui.theme.PgIcon
 import com.privategateway.client.ui.theme.PgIcons
 import com.privategateway.client.ui.theme.PgInput
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgPageHeader
 import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgRadius
@@ -127,7 +127,7 @@ fun SubscriptionsScreen(state: SubscriptionsUi, main: MainUi, actions: Subscript
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = PgLayout.ScrollBottomPadding),
+                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = LocalIslandContentPadding.current),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SettingsCard(state, actions.settings)

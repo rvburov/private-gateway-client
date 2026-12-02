@@ -41,11 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.privategateway.client.R
 import com.privategateway.client.core.vpn.TunnelErrors
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgColor
 import com.privategateway.client.ui.theme.PgIcon
 import com.privategateway.client.ui.theme.PgIcons
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgRadius
 import com.privategateway.client.ui.theme.PgSecondaryButton
@@ -76,7 +76,7 @@ fun OtherVpnScreen(actions: OtherVpnActions) {
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .padding(horizontal = PgSpace.WindowSideMobile)
-            .padding(bottom = PgLayout.ScrollBottomPadding)
+            .padding(bottom = LocalIslandContentPadding.current)
             .testTag("other_vpn"),
     ) {
         Row(Modifier.fillMaxWidth().height(60.dp), verticalAlignment = Alignment.CenterVertically) {

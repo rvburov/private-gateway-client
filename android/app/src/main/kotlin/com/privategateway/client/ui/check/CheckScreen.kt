@@ -64,6 +64,7 @@ import com.privategateway.client.core.settings.TunnelSettings
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.inspect.CheckUi
 import com.privategateway.client.inspect.InspectorUi
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.ChipLook
 import com.privategateway.client.ui.MainUi
 import com.privategateway.client.ui.Texts
@@ -74,7 +75,6 @@ import com.privategateway.client.ui.theme.PgBadge
 import com.privategateway.client.ui.theme.PgBadgeKind
 import com.privategateway.client.ui.theme.PgIcon
 import com.privategateway.client.ui.theme.PgIcons
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgLinkRow
 import com.privategateway.client.ui.theme.PgRadius
 import com.privategateway.client.ui.theme.PgShadow
@@ -207,7 +207,7 @@ private fun CheckMain(
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(scroll)
-                .padding(start = PgSpace.WindowSideMobile, end = PgSpace.WindowSideMobile, bottom = PgLayout.ScrollBottomPadding),
+                .padding(start = PgSpace.WindowSideMobile, end = PgSpace.WindowSideMobile, bottom = LocalIslandContentPadding.current),
             verticalArrangement = Arrangement.spacedBy(PgSpace.L),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PgSpace.S)) {

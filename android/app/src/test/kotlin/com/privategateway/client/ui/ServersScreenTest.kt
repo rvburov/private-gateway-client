@@ -131,6 +131,41 @@ class ServersScreenTest {
     }
 
     @Test
+    fun `a failed separate probe does not contradict the current active tunnel or hide other failures`() {
+        val failed = tr.copy(latency = Latency.failed(LatencyFailure.NoResponse, LatencyReason.Timeout))
+        var ui by mutableStateOf(MainUi(
+            status = TunnelStatus(TunnelState.Connected, serverId = "tr"),
+            servers = listOf(failed, nl.copy(latency = Latency.failed(LatencyFailure.NoResponse, LatencyReason.Connection))),
+            selectedId = "tr",
+            subscriptions = listOf(provider),
+        ))
+        compose.setContent { PgTheme { ServersScreen(ui, ServerListQuery(), Harness().actions) } }
+
+        compose.onNodeWithTag("server.tag.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_tag_active))
+        compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("latency.nl", useUnmergedTree = true).assertTextEquals(text(R.string.servers_latency_unreachable))
+
+        // Потеря физической сети не обязана менять Connected, но метка уже не должна обещать рабочую связь.
+        ui = ui.copy(status = ui.status.copy(offline = true))
+        compose.onNodeWithTag("server.tag.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_tag_selected))
+        compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_latency_unreachable))
+        ui = ui.copy(status = ui.status.copy(offline = false))
+        compose.onNodeWithTag("server.tag.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_tag_active))
+        compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertDoesNotExist()
+
+        // Подтвержденный замер остается числом: доступность не подменяется выдуманным пингом.
+        ui = ui.copy(servers = listOf(failed.copy(latency = Latency.of(58)), ui.servers[1]))
+        compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertTextEquals("58 ${text(R.string.unit_ms)}")
+
+        // При переподключении и выключенной защите отказ снова относится к выбранному профилю.
+        ui = ui.copy(status = TunnelStatus(TunnelState.Reconnecting, serverId = "tr"), servers = listOf(failed, ui.servers[1]))
+        compose.onNodeWithTag("server.tag.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_tag_selected))
+        compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_latency_unreachable))
+        ui = ui.copy(status = TunnelStatus())
+        compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_latency_unreachable))
+    }
+
+    @Test
     fun `a row shows the protocol, no star and no missing note`() {
         list(MainUi(servers = listOf(nl.copy(favorite = true, missingSince = 1L)), selectedId = "nl", subscriptions = listOf(provider)))
         compose.onNodeWithTag("server.meta.nl", useUnmergedTree = true).assertTextEquals("VLESS · REALITY")

@@ -40,6 +40,7 @@ import com.privategateway.client.core.backup.MobileBackup
 import com.privategateway.client.core.text.Plural
 import com.privategateway.client.data.BackupParts
 import com.privategateway.client.data.BackupRestored
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.Texts
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgCheck
@@ -47,7 +48,6 @@ import com.privategateway.client.ui.theme.PgColor
 import com.privategateway.client.ui.theme.PgDialog
 import com.privategateway.client.ui.theme.PgIcons
 import com.privategateway.client.ui.theme.PgInput
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgPageHeader
 import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgSecondaryButton
@@ -87,7 +87,7 @@ fun BackupScreen(ui: BackupUi, actions: BackupActions, onBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .padding(horizontal = PgSpace.WindowSideMobile)
-            .padding(bottom = PgLayout.ScrollBottomPadding)
+            .padding(bottom = LocalIslandContentPadding.current)
             .testTag("backup"),
     ) {
         PgPageHeader(stringResource(R.string.settings_adv_backup_title), onBack)

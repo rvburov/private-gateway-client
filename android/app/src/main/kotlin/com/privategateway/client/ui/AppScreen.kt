@@ -202,7 +202,8 @@ fun AppScreen(
 
     val links = LocalUriHandler.current
 
-    CompositionLocalProvider(LocalPgToast provides toast) {
+    val islandInsets = rememberIslandContentInsets()
+    CompositionLocalProvider(LocalPgToast provides toast, LocalIslandContentPadding provides islandInsets.bottomPadding) {
         PgBackground {
             if (signedIn == null) {
                 // Вход еще не прочитан: только фон.
@@ -513,7 +514,7 @@ fun AppScreen(
                     hasServer = ui.inUse != null,
                     onTab = select,
                     onPower = power,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(Alignment.BottomCenter).then(islandInsets.measure),
                     look = StateLook.of(ui.view).let { if (ui.status.localOnly) StateLook.localFilter(it) else if (ui.offline != null) StateLook.offline(it) else it },
                 )
             }

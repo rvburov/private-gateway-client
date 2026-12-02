@@ -105,7 +105,7 @@ class GatewayVpnService : VpnService() {
     @Inject lateinit var blockedSites: BlockedSites
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val access by lazy { BlockedAccess(blockedSites, scope) { error -> if (error) journal.error("core error") else journal.warning("core warning") } }
+    private val access by lazy { BlockedAccess(blockedSites, scope) { diagnostic -> journal.recordCore(diagnostic) } }
     private val lock = Mutex()
     private var work: Job? = null
     private var tun: ParcelFileDescriptor? = null

@@ -47,6 +47,7 @@ import com.privategateway.client.core.inspect.TlsProblem
 import com.privategateway.client.inspect.InspectorUi
 import com.privategateway.client.inspect.ProbeUi
 import com.privategateway.client.inspect.PublicIpUi
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.theme.Overline
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgColor
@@ -101,7 +102,7 @@ private fun InspectorPage(title: String, tag: String, onBack: () -> Unit, conten
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = PgLayout.ScrollBottomPadding),
+                .padding(start = PgSpace.WindowSideMobile, top = PgSpace.L, end = PgSpace.WindowSideMobile, bottom = LocalIslandContentPadding.current),
             verticalArrangement = Arrangement.spacedBy(PgSpace.L),
         ) {
             content()

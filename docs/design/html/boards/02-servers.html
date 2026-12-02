@@ -113,12 +113,18 @@
   избранного в строке нет, как в программе: она в карточке сервера. На телефоне Hysteria2 и TUIC не подключаются (второго ядра нет):
   их строки приглушены и не выбираются, «⋯» открывает карточку, в быстрой смене на главной их нет.
   На десктопе возвращены прежние квадратные флаги 28×28 с тонкой рамкой; неизвестная страна обозначена Землей.
+  Android: первый пример открыт внизу списка с тремя системными кнопками. Общий нижний резерв включает область островка,
+  системную навигацию и зазор; последние строки и пояснение можно полностью поднять над кнопкой-щитом.
+  У текущего работающего Android-профиля остается «активен»: отказ отдельной пробы рядом не показывается и не заменяется
+  выдуманным числом. Неуспешные пробы остальных строк и успешный измеренный пинг сохраняются; отдельный пример ниже.
+  При потере сети состояние туннеля может еще оставаться Connected, но в строке уже «выбран» и сохраненный отказ пробы.
+  Возвращение сети восстанавливает «активен»; успешный измеренный пинг сохраняется в обоих случаях.
   Эмодзи в названии отделены от соседнего слова и другого эмодзи пробелом; ZWJ и флаг не разделяются. В редакторе остается исходное имя.
   При отказе в доступе к хранилищу карточки остаются на месте; после разрешения операцию можно повторить. На десктопе список показывает только число задержки, «Нет связи», «Выбран» и «Активен»; до первого замера поле пустое. Проверка запускается только кнопкой: смена VPN не начинает новую серию. Новый выбор отменяет текущую серию и сохраняет готовые результаты; поздние ответы прежней серии не заменяют их. Пинг списка на всех ОС — второй запрос после установки соединения; прогрев в число не входит. На десктопе профиль проверяется независимо от выбранного VPN; подробности и этапы отказа остаются в отчете. Мобильное ядро проверяет до пяти профилей, настольная очередь — до восьми. Независимый настольный мост телефонам не приписывается. Отказ одной пробы не доказывает постоянную недоступность сервера; время группы относится к обновлению списка серверов.</p>
 
 <div class="pg-screens">
   <!-- 1. Список, защита включена -->
-  <section class="pg-screen" data-state="connected" data-caption="Список · вкладка «Все»">
+  <section class="pg-screen" data-state="connected" data-android-navigation="buttons" data-android-scroll="end" data-caption="Список · вкладка «Все»">
     <div class="pg-page sv-page">
       <div class="pg-header">
         <span class="t-h1 pg-grow">Серверы</span>
@@ -460,6 +466,24 @@
         <span class="t-caption t-wrap">В списке результат последней ручной проверки: пинг или «Нет связи», а также «выбран» и «активен». До проверки поле пустое. Проверка списка запускается только кнопкой. Подробности — в отчете.</span>
       </div>
       <div class="pg-page-end"></div>
+    </div>
+    <div class="pg-island" data-active="servers"></div>
+  </section>
+  <section class="pg-screen" data-os="android" data-state="connected" data-caption="Android · активный туннель и отдельная проба">
+    <div class="pg-page sv-page">
+      <div class="pg-header"><span class="t-h1 pg-grow">Серверы</span><button class="btn-icon steady" data-spin aria-label="Обновить серверы"><i data-icon="Refresh" data-size="20"></i></button></div>
+      <div class="sv-scroll">
+        <div class="pg-stack pg-gap-12" style="padding: 0 var(--side)">
+          <div class="sv-group-head"><span class="t-overline pg-grow">Мои серверы · 3</span></div>
+          <div class="sv-list segments">
+            <div class="sv-row"><button class="segment on"><span class="country-glyph"><img src="../assets/countries/NL.png" alt="" /></span><span class="sv-text"><span class="t-strong pg-ellipsis">Нидерланды 01</span><span class="sv-addr pg-ellipsis">203.0.113.24 · VLESS · REALITY</span></span><span class="sv-tag" data-show-state="connected">активен</span><span class="sv-tag" data-show-state="off connecting reconnecting blocked strict error paused">выбран</span><span class="latency bad sv-ping">Нет связи</span></button><button class="btn-icon sv-more" data-nav="11-server-card.html" aria-label="Подробнее о сервере"><i data-icon="More" data-size="18"></i></button></div>
+            <div class="sv-row"><button class="segment"><span class="country-glyph"><img src="../assets/countries/DE.png" alt="" /></span><span class="sv-text"><span class="t-strong pg-ellipsis">Германия 01</span><span class="sv-addr pg-ellipsis">198.51.100.140 · VLESS · REALITY</span></span><span class="sv-tag" data-show-state="connected">активен</span><span class="sv-tag" data-show-state="off connecting reconnecting blocked strict error paused">выбран</span><span class="latency bad sv-ping">Нет связи</span></button><button class="btn-icon sv-more" data-nav="11-server-card.html" aria-label="Подробнее о сервере"><i data-icon="More" data-size="18"></i></button></div>
+            <div class="sv-row"><button class="segment"><span class="country-glyph"><img src="../assets/countries/FI.png" alt="" /></span><span class="sv-text"><span class="t-strong pg-ellipsis">Финляндия 01</span><span class="sv-addr pg-ellipsis">192.0.2.150 · VLESS · REALITY</span></span><span class="sv-tag" data-show-state="connected">активен</span><span class="sv-tag" data-show-state="off connecting reconnecting blocked strict error paused">выбран</span><span class="latency good sv-ping">148 мс</span></button><button class="btn-icon sv-more" data-nav="11-server-card.html" aria-label="Подробнее о сервере"><i data-icon="More" data-size="18"></i></button></div>
+          </div>
+          <p class="sv-note t-caption t-wrap">Сервер меняется только вашим нажатием. Если он недоступен, интернет блокируется и клиент ждет вашего решения.</p>
+        </div>
+        <div class="pg-page-end"></div>
+      </div>
     </div>
     <div class="pg-island" data-active="servers"></div>
   </section>

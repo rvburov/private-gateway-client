@@ -40,11 +40,11 @@ import com.privategateway.client.core.vpn.SystemVpnSource
 import com.privategateway.client.core.vpn.SystemVpnView
 import com.privategateway.client.data.PhoneApp
 import com.privategateway.client.licenses.OpenComponents
+import com.privategateway.client.ui.LocalIslandContentPadding
 import com.privategateway.client.ui.Texts
 import com.privategateway.client.ui.theme.PgCard
 import com.privategateway.client.ui.theme.PgColor
 import com.privategateway.client.ui.theme.PgIcons
-import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgLinkRow
 import com.privategateway.client.ui.theme.PgSegments
 import com.privategateway.client.ui.theme.PgSettingSwitch
@@ -229,7 +229,7 @@ private fun MainSettings(
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .padding(horizontal = PgSpace.WindowSideMobile)
-            .padding(bottom = PgLayout.ScrollBottomPadding)
+            .padding(bottom = LocalIslandContentPadding.current)
             .testTag("settings"),
     ) {
         Text(stringResource(R.string.nav_settings), Modifier.padding(top = 18.dp, bottom = PgSpace.L), style = PgType.H1)
