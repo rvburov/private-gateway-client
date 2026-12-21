@@ -84,10 +84,23 @@ tiffutil -lzw "$app/Contents/Resources/Installer/background-raw.tiff" -out "$app
 rm "$app/Contents/Resources/Installer/background-raw.tiff"
 rm "$app/Contents/Resources/Installer/background.png" "$app/Contents/Resources/Installer/background@2x.png"
 
+# В Microsoft.NETCore.App.Runtime.osx-arm64 10.0.16 метки времени подписи libclrgc расходятся на 182 с.
+# codesign --force отказывается заменить ее. Подготавливаем только точную копию из проверенного пакета
+# NuGet внутри временной .app. Исходная сборка и архив неизменны, далее обязательна общая подпись.
+gc="$app/Contents/MacOS/libclrgc.dylib"
+if [ "$rid" = osx-arm64 ] && [ -f "$gc" ] && [ ! -L "$gc" ]; then
+  checksum=$(shasum -a 256 "$gc")
+  if [ "${checksum%% *}" = "14c4cf02db9c94bccd24b8696bee1d6a4f0f7c97fce7391eefdcfdbd55aac6a9" ]; then
+    echo "Подготовка libclrgc.dylib из .NET 10.0.16 для подписи Apple Silicon"
+    codesign --remove-signature "$gc"
+  fi
+fi
+
 # Сначала каждый файл Contents/MacOS, кроме главного исполняемого: codesign считает их вложенным кодом и требует подписи у
 # всех, не только у Mach-O (у сборок .NET и данных она ложится в расширенные атрибуты файла). Главный исполняемый
 # подписывается вместе с пакетом: его подпись запечатывает все файлы, и измененный файл macOS заметит.
 find "$app/Contents/MacOS" -type f ! -path "$app/Contents/MacOS/PrivateGateway" -print0 | xargs -0 codesign --force --sign -
+if [ -f "$gc" ]; then codesign --verify --strict "$gc"; fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
