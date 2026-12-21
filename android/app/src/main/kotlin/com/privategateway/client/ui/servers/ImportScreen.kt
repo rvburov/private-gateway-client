@@ -171,12 +171,12 @@ fun ImportScreen(state: ImportUi, actions: ImportActions) {
         if (batch != null) {
             val fresh = state.fresh
             val label = when {
+                state.existing != null -> stringResource(R.string.subs_update)
                 fresh > 0 -> stringResource(Texts.importAdd(fresh, language), fresh.toString())
                 state.renewals > 0 -> stringResource(Texts.importRenew(state.renewals, language), state.renewals.toString())
                 else -> stringResource(R.string.import_nothing)
             }
-            val enabled = (fresh > 0 || state.renewals > 0) && !state.adding && state.added == null
-            AddButton(label, enabled, actions.add, Modifier.padding(start = PgSpace.WindowSideMobile, top = PgSpace.S, end = PgSpace.WindowSideMobile, bottom = 20.dp))
+            AddButton(label, state.canImport, actions.add, Modifier.padding(start = PgSpace.WindowSideMobile, top = PgSpace.S, end = PgSpace.WindowSideMobile, bottom = 20.dp))
         }
     }
 }
@@ -418,8 +418,10 @@ private fun Preview(state: ImportUi, batch: ImportBatch, language: String, onNam
 
             val existing = state.existing
             if (existing != null) {
-                // Та же подписка уже добавлена: «Добавить» обновит ее, а не создаст вторую группу (решение 528) — поля названия нет.
-                Notice("import.existing") { NoticeText(stringResource(R.string.import_subscription_exists, existing)) }
+                val notice = if (state.incompleteUpdate) R.string.import_subscription_incomplete else R.string.import_subscription_exists
+                Notice("import.existing") { NoticeText(stringResource(notice, existing)) }
+            } else if (state.duplicateName != null) {
+                Notice("import.duplicate") { NoticeText(stringResource(R.string.android_import_duplicate, state.duplicateName)) }
             } else if (state.fresh > 0) {
                 NameField(state.name, onName)
             }

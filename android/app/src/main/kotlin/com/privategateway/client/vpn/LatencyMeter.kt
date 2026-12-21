@@ -113,6 +113,7 @@ class LatencyMeter @Inject constructor(
     val measuring: StateFlow<Boolean> = state.asStateFlow()
 
     suspend fun measure(): MeasureResult {
+        val unchanged = monitor.trackSession()
         val session = monitor.status.value
         val networkId = network.identity()
         if (!stable(session)) {
@@ -135,16 +136,17 @@ class LatencyMeter @Inject constructor(
             val tunnel = settings.tunnel.first()
             val plan = PingBatch.plan(targets, tunnel.core(), timeoutSeconds = (tunnel.connection.probeTimeoutMs / 1000).toInt().coerceIn(5, 30))
             completed.value = LatencyProgress(plan.unsupported.size, targets.size)
+            if (!unchanged() || !sameSession(session, networkId)) return MeasureResult.Busy
             servers.setLatency(plan.unsupported, networkId, connectionIdentity(session), definitions)
             val dns = CoreDns.endpoint(network.current())
             for (chunk in plan.chunks) {
-                if (!sameSession(session, networkId)) {
+                if (!unchanged() || !sameSession(session, networkId)) {
                     return MeasureResult.Busy
                 }
 
                 val response = request(chunk.request, dns)
                 // Выбор сервера или сеть сменились: результат относится к старому пути и не должен затирать новый.
-                if (!sameSession(session, networkId)) {
+                if (!unchanged() || !sameSession(session, networkId)) {
                     return MeasureResult.Busy
                 }
 

@@ -79,7 +79,9 @@ import com.privategateway.client.ui.ProtectionView
 import com.privategateway.client.ui.StateLook
 import com.privategateway.client.ui.Texts
 import com.privategateway.client.ui.maskIp
+import com.privategateway.client.data.LatencyCheck
 import com.privategateway.client.ui.servers.LatencyText
+import com.privategateway.client.ui.servers.latencyOutdated
 import com.privategateway.client.ui.theme.CountryFlag
 import com.privategateway.client.ui.theme.LocalPgToast
 import com.privategateway.client.ui.theme.Overline
@@ -651,7 +653,8 @@ private fun QuickSwitchButton(ui: MainUi, server: ServerItem?, onServers: () -> 
             Overline(stringResource(R.string.server_quick), Modifier.padding(start = PgSpace.M, top = PgSpace.Xs, end = PgSpace.M, bottom = PgSpace.Xxs))
             val offered = ui.servers.filter { it.id == server?.id || ServerFacts.coreName(it.protocol) != null }
             for (item in QuickSwitch.pick(offered, server)) {
-                QuickRow(item, current = item.id == server?.id) {
+                val active = ui.status.state == TunnelState.Connected && !ui.status.offline && item.id == ui.status.serverId
+                QuickRow(item, item.id == server?.id, active, ui.latencyChecks[item.id]) {
                     open = false
                     onSelect(item.id)
                 }
@@ -681,7 +684,7 @@ private fun QuickSwitchButton(ui: MainUi, server: ServerItem?, onServers: () -> 
  * работе — синим полужирным (.current); при нажатии — синий текст и сжатие 0,98.
  */
 @Composable
-private fun QuickRow(server: ServerItem, current: Boolean, onClick: () -> Unit) {
+private fun QuickRow(server: ServerItem, current: Boolean, active: Boolean, check: LatencyCheck?, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val color = when {
@@ -707,7 +710,7 @@ private fun QuickRow(server: ServerItem, current: Boolean, onClick: () -> Unit) 
             Text(server.summary, color = PgColor.Text.Muted, style = PgType.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
-        LatencyText(server)
+        LatencyText(server, check = check, connected = active)
     }
 }
 
@@ -718,8 +721,10 @@ private fun QuickRow(server: ServerItem, current: Boolean, onClick: () -> Unit) 
  */
 @Composable
 private fun SpeedCard(ui: MainUi, speed: TrafficSpeed?, onCheck: () -> Unit) {
-    val working = ui.view == ProtectionView.Connected || ui.view == ProtectionView.Leak
-    val ping = ui.inUse?.latency?.ms?.takeIf { working }
+    val working = !ui.status.offline && (ui.view == ProtectionView.Connected || ui.view == ProtectionView.Leak)
+    val server = ui.inUse
+    val ping = server?.latency?.ms?.takeIf { working }
+    val outdated = server != null && ping != null && latencyOutdated(ui.latencyChecks[server.id])
     val current = speed?.takeIf { working }
     val locale = Locale.forLanguageTag(Texts.language(LocalConfiguration.current.locales))
     fun mbps(value: Double) = String.format(locale, "%.1f", value)
@@ -730,7 +735,7 @@ private fun SpeedCard(ui: MainUi, speed: TrafficSpeed?, onCheck: () -> Unit) {
                 stringResource(R.string.speed_ping),
                 ping?.toString() ?: NONE,
                 stringResource(R.string.unit_ms),
-                PgColor.Status.Success.Text,
+                if (outdated) PgColor.Text.Muted else PgColor.Status.Success.Text,
                 "speed.ping",
                 Modifier
                     .weight(1f)

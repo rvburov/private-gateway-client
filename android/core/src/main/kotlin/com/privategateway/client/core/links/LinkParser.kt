@@ -75,7 +75,7 @@ object LinkParser {
     internal val vmessCiphers = setOf("auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero")
 
     fun parse(link: String?): LinkResult {
-        val text = (link ?: "").trim()
+        val text = (link ?: "").trimLinkEdges()
         val schemeEnd = text.indexOf("://")
         if (schemeEnd <= 0) {
             return fail(ImportErrors.BAD_LINK)

@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,10 +26,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -82,6 +87,7 @@ import com.privategateway.client.ui.theme.PgBadgeKind
 import com.privategateway.client.ui.theme.PgIconButton
 import com.privategateway.client.ui.theme.PgIcon
 import com.privategateway.client.ui.theme.PgIcons
+import com.privategateway.client.ui.theme.PgLayout
 import com.privategateway.client.ui.theme.PgPrimaryButton
 import com.privategateway.client.ui.theme.PgRadius
 import com.privategateway.client.ui.theme.PgSecondaryButton
@@ -90,6 +96,7 @@ import com.privategateway.client.ui.theme.PgShadow
 import com.privategateway.client.ui.theme.PgSpace
 import com.privategateway.client.ui.theme.PgType
 import com.privategateway.client.ui.theme.pgShadow
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -116,35 +123,52 @@ private val FilterGap = 6.dp
 
 /**
  * «Серверы» (доска 2, ServersPage десктопа): шапка «Серверы» с «Обновить серверы» и «+», поиск с кнопкой фильтра и вкладки
- * «Все» · «Избранные» · «Недавние» стоят на месте, прокручивается только список — группы по подпискам и «Мои серверы».
+ * «Все» · «Избранные» · «Недавние» закреплены, пока для списка хватает места между ними и островком.
  * Фильтр протоколов и порядок — панель поверх вкладок и списка; нажатие мимо нее и «Назад» ее закрывают. Нажатие на строку
  * выбирает сервер (под защитой — сразу переподключение), «⋯» — карточка. Сервер меняется только нажатием пользователя.
  */
 @Composable
-fun ServersScreen(ui: MainUi, query: ServerListQuery, actions: ServersActions, latencyChecks: Map<String, LatencyCheck>? = null, latencyProgress: LatencyProgress = LatencyProgress()) {
-    val now = remember { System.currentTimeMillis() }
+fun ServersScreen(ui: MainUi, query: ServerListQuery, actions: ServersActions, latencyProgress: LatencyProgress = LatencyProgress()) {
     var filterOpen by rememberSaveable { mutableStateOf(false) }
     val locale = LocalConfiguration.current.locales[0]
     val groups = remember(ui.servers, ui.subscriptions, query, locale) { ServerList.build(ui.servers, ui.subscriptions, query, locale) }
     val empty = ServerList.empty(ui.servers, groups, query)
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
-        Column(Modifier.fillMaxSize().testTag("servers")) {
-            Header(ui.measuring, actions)
-            Column(Modifier.padding(horizontal = PgSpace.WindowSideMobile), verticalArrangement = Arrangement.spacedBy(PgSpace.M)) {
-                SearchField(query.search, ServerList.filterCount(ui.servers, query), filterOpen, actions.search) { filterOpen = !filterOpen }
+    val bottom = LocalIslandContentPadding.current
+    val focus = LocalFocusManager.current
+    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding()) {
+        // После шапки, поиска и вкладок должны помещаться хотя бы две строки над выступом щита.
+        // В низком окне все три элемента прокручиваются вместе со списком.
+        val scrollHeader = maxHeight < HeaderHeight + SearchHeight + PgSpace.M + PgLayout.TouchTarget * 3 + bottom
+        val controls: @Composable () -> Unit = {
+            Header(ui.measuring, actions, inList = scrollHeader)
+            Column(
+                if (scrollHeader) Modifier else Modifier.padding(horizontal = PgSpace.WindowSideMobile),
+                verticalArrangement = Arrangement.spacedBy(PgSpace.M),
+            ) {
+                SearchField(query.search, ServerList.filterCount(ui.servers, query), filterOpen, actions.search) {
+                    focus.clearFocus()
+                    filterOpen = !filterOpen
+                }
                 Tabs(query.tab, ui.servers.size, actions.tab)
             }
-
+        }
+        Column(Modifier.fillMaxSize().testTag("servers")) {
+            if (!scrollHeader) {
+                controls()
+            }
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f).testTag("servers.list"),
                 contentPadding = PaddingValues(
                     start = PgSpace.WindowSideMobile,
-                    top = PgSpace.L,
+                    top = if (scrollHeader) 0.dp else PgSpace.L,
                     end = PgSpace.WindowSideMobile,
-                    bottom = LocalIslandContentPadding.current,
+                    bottom = bottom,
                 ),
                 verticalArrangement = Arrangement.spacedBy(PgSpace.Xs),
             ) {
+                if (scrollHeader) {
+                    item { Column(Modifier.padding(bottom = PgSpace.Xs)) { controls() } }
+                }
                 groups.forEachIndexed { index, group ->
                     item(key = "group:" + (group.subscription?.id ?: "manual")) {
                         GroupHeader(group, query.tab, first = index == 0)
@@ -158,9 +182,7 @@ fun ServersScreen(ui: MainUi, query: ServerListQuery, actions: ServersActions, l
                             connected = ui.status.state == TunnelState.Connected && !ui.status.offline && ui.status.serverId == server.id,
                             onSelect = { actions.select(server.id) },
                             onMore = { actions.open(server.id) },
-                            check = latencyChecks?.get(server.id),
-                            checkFreshness = latencyChecks != null,
-                            now = now,
+                            check = ui.latencyChecks[server.id],
                         )
                     }
                 }
@@ -202,7 +224,12 @@ fun ServersScreen(ui: MainUi, query: ServerListQuery, actions: ServersActions, l
                 query,
                 actions,
                 onDone = { filterOpen = false },
-                modifier = Modifier.padding(start = PgSpace.WindowSideMobile, top = HeaderHeight + SearchHeight + FilterGap, end = PgSpace.WindowSideMobile),
+                modifier = Modifier.padding(
+                    start = PgSpace.WindowSideMobile,
+                    top = if (scrollHeader) PgSpace.L else HeaderHeight + SearchHeight + FilterGap,
+                    end = PgSpace.WindowSideMobile,
+                    bottom = bottom,
+                ),
             )
         }
     }
@@ -217,9 +244,10 @@ private fun emptyText(empty: ServerListEmpty): Int = when (empty) {
 
 /** Шапка: «Серверы», «Обновить серверы» (вид не меняется, во время замера крутится только стрелка) и «+». */
 @Composable
-private fun Header(measuring: Boolean, actions: ServersActions) {
+private fun Header(measuring: Boolean, actions: ServersActions, inList: Boolean) {
+    val sides = if (inList) Modifier else Modifier.padding(start = PgSpace.WindowSideMobile, end = PgSpace.L)
     Row(
-        Modifier.fillMaxWidth().height(HeaderHeight).padding(start = PgSpace.WindowSideMobile, end = PgSpace.L),
+        Modifier.fillMaxWidth().height(HeaderHeight).then(sides),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(stringResource(R.string.nav_servers), style = PgType.H1, modifier = Modifier.weight(1f))
@@ -363,8 +391,9 @@ private fun FilterPanel(servers: List<ServerItem>, query: ServerListQuery, actio
             .background(PgColor.Surface.Solid)
             .border(1.dp, PgColor.Line.Border, shape)
             .pointerInput(Unit) { detectTapGestures { } }
-            .padding(14.dp)
-            .testTag("servers.filter.panel"),
+            .testTag("servers.filter.panel")
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(PgSpace.L),
     ) {
         val protocols = ServerList.protocolsIn(servers)
@@ -482,7 +511,7 @@ private val RowLatency = PgType.Mono.copy(fontSize = PgType.Caption.fontSize, fo
  * «пропал из подписки» в строке нет — они в карточке.
  */
 @Composable
-private fun ServerRow(server: ServerItem, selected: Boolean, connected: Boolean, onSelect: () -> Unit, onMore: () -> Unit, check: LatencyCheck? = null, checkFreshness: Boolean = false, now: Long = System.currentTimeMillis()) {
+private fun ServerRow(server: ServerItem, selected: Boolean, connected: Boolean, onSelect: () -> Unit, onMore: () -> Unit, check: LatencyCheck?) {
     val tag = when {
         connected -> R.string.servers_tag_active
         selected -> R.string.servers_tag_selected
@@ -534,7 +563,7 @@ private fun ServerRow(server: ServerItem, selected: Boolean, connected: Boolean,
                 )
             }
 
-            LatencyText(server, Modifier.widthIn(min = 52.dp), RowLatency, check, checkFreshness, now, connected)
+            LatencyText(server, Modifier.widthIn(min = 52.dp), RowLatency, check, connected)
         }
 
         MoreButton(server.title, Modifier.align(Alignment.CenterEnd).padding(end = PgSpace.Xs).testTag("more.${server.id}"), onMore)
@@ -595,13 +624,28 @@ internal fun latencyReason(latency: Latency?): Int? = when (latency?.failure) {
     null -> null
 }
 
+/** Сохраняем последнее число, но после смены сети или пяти минут оно уже не говорит о доступности сейчас. */
 @Composable
-fun LatencyText(server: ServerItem, modifier: Modifier = Modifier, style: TextStyle = PgType.Mono, check: LatencyCheck? = null, checkFreshness: Boolean = false, now: Long = System.currentTimeMillis(), connected: Boolean = false) {
+internal fun latencyOutdated(check: LatencyCheck?): Boolean {
+    if (check == null || check.stale) return true
+    var expired by remember(check) { mutableStateOf(check.isStale(System.currentTimeMillis())) }
+    if (!expired) {
+        LaunchedEffect(check) {
+            delay(check.expiresAt - System.currentTimeMillis())
+            expired = true
+        }
+    }
+    return expired
+}
+
+@Composable
+fun LatencyText(server: ServerItem, modifier: Modifier = Modifier, style: TextStyle = PgType.Mono, check: LatencyCheck?, connected: Boolean = false) {
     val kind = LatencyKind.of(server.latency)
     // Отдельная проба может не пройти, когда действующий туннель через этот профиль работает.
     // Ее отказ остается в данных; строка не выдает его за текущее отсутствие связи активного VPN.
     if (connected && kind == LatencyKind.NoAnswer) return
     val ms = server.latency?.ms
+    val outdated = ms != null && latencyOutdated(check)
     val (text, color) = when (kind) {
         LatencyKind.Good -> "$ms ${stringResource(R.string.unit_ms)}" to PgColor.Status.Success.Text
         LatencyKind.Slow -> "$ms ${stringResource(R.string.unit_ms)}" to PgColor.Text.Muted
@@ -615,8 +659,8 @@ fun LatencyText(server: ServerItem, modifier: Modifier = Modifier, style: TextSt
             if (latencyShort(server.latency) == R.string.servers_latency_none) R.string.servers_latency_noneHint else latencyReason(server.latency)!!,
         )
         LatencyKind.Never -> stringResource(R.string.android_servers_latency_never)
-        else -> text
+        else -> if (outdated) "$text · ${stringResource(R.string.latency_short_stale)}" else text
     }
 
-    Text(text, color = color, style = style, maxLines = 1, modifier = modifier.semantics { contentDescription = hint }.testTag("latency.${server.id}"))
+    Text(text, color = if (outdated) PgColor.Text.Muted else color, style = style, maxLines = 1, modifier = modifier.semantics { contentDescription = hint }.testTag("latency.${server.id}"))
 }

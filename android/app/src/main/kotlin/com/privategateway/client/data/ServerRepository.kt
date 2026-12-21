@@ -46,7 +46,7 @@ data class AddResult(val added: Int, val duplicates: Int, val renewed: Int = 0)
  * Предпросмотр импорта (CountDuplicates и CountRenewals десктопа): сколько из серверов уже есть и у скольких сохраненных
  * обновится защита. Ничего не пишется.
  */
-data class ImportCount(val duplicates: Int, val renewals: Int)
+data class ImportCount(val duplicates: Int, val renewals: Int, val duplicateName: String? = null)
 
 /**
  * Группа серверов для «Профили и подписки» (доска 12): подписка с адресом (открыто — только маска) или профиль без
@@ -78,7 +78,8 @@ data class LatencyCheck(
     val networkId: String? = null,
     val connectionId: String? = null,
 ) {
-    fun isStale(now: Long): Boolean = stale || now < at || now - at >= 5 * 60_000
+    val expiresAt: Long get() = at + 5 * 60_000
+    fun isStale(now: Long): Boolean = stale || now < at || now >= expiresAt
 }
 
 /**
@@ -145,7 +146,7 @@ class ServerRepository @Inject constructor(
      * что у [add]: дубли внутри самих серверов тоже дубли.
      */
     suspend fun count(servers: List<ServerDefinition>): ImportCount = withContext(Dispatchers.IO) {
-        val snapshot = saved()
+        val snapshot = saved(servers.singleOrNull()?.let(ServerKeys::key))
         var duplicates = 0
         val renewed = HashSet<String>()
         for (server in servers) {
@@ -159,27 +160,35 @@ class ServerRepository @Inject constructor(
             }
         }
 
-        ImportCount(duplicates, renewed.size)
+        ImportCount(duplicates, renewed.size, snapshot.duplicateName?.takeIf { renewed.isEmpty() })
     }
 
     /** Сохраненные серверы для импорта: ключи всех и те, чью защиту может взять из новой ссылки импорт. */
-    private class Saved(val keys: HashSet<String>, val renewable: Map<String, Pair<ServerEntity, ServerDefinition>>)
+    private class Saved(
+        val keys: HashSet<String>,
+        val renewable: Map<String, Pair<ServerEntity, ServerDefinition>>,
+        val duplicateName: String?,
+    )
 
-    private suspend fun saved(): Saved {
+    private suspend fun saved(singleKey: String? = null): Saved {
         // Сохраненные серверы по ключу: тот же сервер, импортированный снова, берет защиту из новой ссылки (решение 484). Серверы
         // подписки с адресом — нет: их защиту ведет обновление подписки, иначе импорт и обновление переписывали бы ее по очереди.
         val refreshed = subscriptions.all().filter { it.sealedUrl != null }.map { it.id }.toSet()
         val known = HashSet<String>()
         val stored = HashMap<String, Pair<ServerEntity, ServerDefinition>>()
+        var duplicateName: String? = null
         for (entity in dao.all()) {
             val server = open(entity) ?: continue
-            known.add(ServerKeys.key(server))
+            val key = ServerKeys.key(server)
+            known.add(key)
+            // У одиночной ссылки покажем имя из списка, даже если пользователь переименовал сервер.
+            if (key == singleKey && duplicateName == null) duplicateName = entity.customName ?: entity.name
             if (entity.subscriptionId == null || entity.subscriptionId !in refreshed) {
-                stored.putIfAbsent(ServerKeys.key(server), entity to server)
+                stored.putIfAbsent(key, entity to server)
             }
         }
 
-        return Saved(known, stored)
+        return Saved(known, stored, duplicateName)
     }
 
     private suspend fun insert(servers: List<ServerDefinition>, group: String?, url: URI?): AddResult {
@@ -364,7 +373,12 @@ class ServerRepository @Inject constructor(
      * названием, избранным, задержкой и временем выбора; новые добавляются в группу; пропавшие удаляются, кроме выбранного —
      * он помечается «пропал из подписки» и остается, пока выбран. Подписка — «обновлена сейчас», прошлая неудача снята.
      */
-    suspend fun applyUpdate(id: String, incoming: List<ServerDefinition>, selectedId: String?): UpdateResult = withContext(Dispatchers.IO) {
+    suspend fun applyUpdate(
+        id: String,
+        incoming: List<ServerDefinition>,
+        selectedId: String?,
+        partial: Boolean = false,
+    ): UpdateResult = withContext(Dispatchers.IO) {
         writes.withLock {
             val subscription = subscriptions.byId(id) ?: return@withLock UpdateResult(0, 0, SelectedChange.None, null)
             val now = System.currentTimeMillis()
@@ -381,7 +395,7 @@ class ServerRepository @Inject constructor(
                 }
             }
 
-            val merge = SubscriptionMerge.merge(own, incoming, elsewhere, selectedId, unreadable)
+            val merge = SubscriptionMerge.merge(own, incoming, elsewhere, selectedId, unreadable, partial)
             val byId = all.associateBy { it.id }
             // Запечатывание — до транзакции: Keystore не держит базу. Пишется только описание сервера: избранное, свое название,
             // задержка и время выбора, записанные тем временем, остаются.

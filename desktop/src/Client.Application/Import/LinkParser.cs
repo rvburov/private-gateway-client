@@ -70,7 +70,7 @@ public static class LinkParser
 
     public static LinkResult Parse(string link)
     {
-        var text = (link ?? string.Empty).Trim();
+        var text = ImportParser.TrimLinkEdges(link ?? string.Empty);
         var schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
         if (schemeEnd <= 0)
         {

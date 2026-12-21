@@ -11,6 +11,7 @@ import com.privategateway.client.core.servers.Latency
 import com.privategateway.client.core.servers.LatencyFailure
 import com.privategateway.client.core.servers.ProxyProtocol
 import com.privategateway.client.core.servers.TransportKind
+import com.privategateway.client.core.vpn.TunnelErrors
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.core.vpn.TunnelStatus
 import com.privategateway.client.core.xray.XrayConfig
@@ -215,6 +216,23 @@ class LatencyMeterTest {
         assertEquals(listOf(5), engine.calls, "дальше порции не идут")
         val items = wait { servers.servers.first() }.associateBy { it.id }
         assertTrue(supported.all { items.getValue(it).latency == null }, "итогам порции рядом с ядром туннеля не верим")
+    }
+
+    @Test
+    fun `a failed retry that returns to the same error cannot publish an old positive measurement`() {
+        val (supported, _) = fill()
+        monitor.clock = { 1_000L }
+        val error = TunnelStatus(TunnelState.Error, error = TunnelErrors.SERVER_NOT_RESPONDING)
+        monitor.set(error)
+        engine.during = {
+            monitor.set(TunnelStatus(TunnelState.Connecting, serverId = supported.first()))
+            monitor.set(error)
+        }
+
+        assertEquals(MeasureResult.Busy, wait { meter.measure() })
+        assertEquals(listOf(5), engine.calls)
+        val items = wait { servers.servers.first() }.associateBy { it.id }
+        assertTrue(supported.all { items.getValue(it).latency == null })
     }
 
     @Test

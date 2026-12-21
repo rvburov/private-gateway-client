@@ -110,6 +110,44 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(repeated.added.map(\.name), ["D"])
     }
 
+    func testOnlyForeignDuplicatesDoNotReplaceAGroupOrItsXhttpMode() {
+        let base = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?type=xhttp&security=reality"
+            + "&sni=www.example.com&pbk=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&sid=0123abcd"
+        let own = stored(base + "&mode=auto#A", "trojan://pw-b@198.51.100.2:443#B")
+        let foreign = server(base + "&mode=stream-one#Other")
+        XCTAssertTrue(ServerKeys.exit(own[0].server) == ServerKeys.exit(foreign))
+        XCTAssertTrue(ServerKeys.key(own[0].server) != ServerKeys.key(foreign))
+
+        let result = SubscriptionMerge.merge(
+            own: own, incoming: [foreign, foreign], elsewhere: [ServerKeys.key(foreign)], selectedId: "s1"
+        )
+        XCTAssertTrue(result.kept.isEmpty)
+        XCTAssertTrue(result.added.isEmpty)
+        XCTAssertTrue(result.removed.isEmpty)
+        XCTAssertNil(result.missing)
+        XCTAssertEqual(result.selected, .none)
+    }
+
+    func testXhttpModesAndHeadersStayDistinctWhileAutoAndRenewedShortIdMatch() {
+        let base = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?type=xhttp&security=reality"
+            + "&sni=www.example.com&pbk=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&sid=0123abcd"
+        let stream = base + "&mode=stream-one"
+        let extra = stream + "&extra=%7B%22headers%22%3A%7B%22X-Test%22%3A%22marker-a%22%7D%7D"
+        let a = server(extra + "#A")
+        let b = server(extra.replacingOccurrences(of: "marker-a", with: "marker-b") + "#B")
+        let incoming = [server(base + "#Default"), server(base + "&mode=auto#Auto"), server(stream + "#Stream"), a, b, a]
+        let result = SubscriptionMerge.merge(own: [], incoming: incoming, elsewhere: [], selectedId: nil)
+        XCTAssertEqual(result.added.map(\.name), ["Default", "Stream", "A", "B"])
+        XCTAssertTrue(ServerKeys.endpoint(a) == ServerKeys.endpoint(server(stream)), "заголовки не входят в открытый адрес")
+        XCTAssertTrue(ServerKeys.exit(a) != ServerKeys.exit(b))
+
+        let renewed = server(extra.replacingOccurrences(of: "sid=0123abcd", with: "sid=6789abcd") + "#A")
+        XCTAssertTrue(ServerKeys.key(a) == ServerKeys.key(renewed))
+        let update = SubscriptionMerge.merge(own: [StoredServer(id: "s0", server: a)], incoming: [renewed], elsewhere: [], selectedId: "s0")
+        XCTAssertEqual(update.kept.map { $0.id }, ["s0"])
+        XCTAssertEqual(update.kept.first?.server.security.realityShortId, "6789abcd")
+    }
+
     func testKeysIgnoreTheNameAndTheHostCaseButNotTheCredentials() {
         let a = server("trojan://pw-a@Example.COM:443#A")
         XCTAssertEqual(ServerKeys.key(a), ServerKeys.key(server("trojan://pw-a@example.com:443#Other")))
@@ -155,6 +193,8 @@ final class SubscriptionTests: XCTestCase {
 
     func testOnlyHttpAndHttpsWithAHostAreSubscriptions() throws {
         XCTAssertNotNil(SubscriptionAddress.parse("  https://example.com/sub  "))
+        let copied = "https://example.com/sub/fake%2Btoken?key=a+b%2Fc#tag"
+        XCTAssertEqual(SubscriptionAddress.parse(" \u{FEFF}\u{200B}\(copied)\u{200B} ")?.string, copied)
         XCTAssertNil(SubscriptionAddress.parse("vless://11111111-2222-3333-4444-555555555555@example.com:443"))
         XCTAssertNil(SubscriptionAddress.parse("https:///nohost"))
         XCTAssertNil(SubscriptionAddress.parse("not a url"))
@@ -284,24 +324,26 @@ final class SubscriptionTests: XCTestCase {
             let result = await SubscriptionFetch.fetch(url, from: FakeSource(text: text))
 
             XCTAssertFalse(expected.isEmpty, file)
-            guard case let .fetched(servers, _) = result else {
+            guard case let .fetched(servers, _, incomplete) = result else {
                 XCTFail("\(file): \(result)")
                 continue
             }
 
             XCTAssertEqual(servers.map(\.name), expected, file)
+            XCTAssertEqual(incomplete, lines.contains { $0["error"] != nil }, file)
         }
     }
 
     func testLinesThatDoNotParseAreSkippedAndTheTitleComesThrough() async {
         let source = FakeSource(text: "trojan://pw-a@198.51.100.1:443#A\ntrojan://pw-b@198.51.100.2:443#B\nbroken", title: "Ноутбук")
 
-        guard case let .fetched(servers, title) = await SubscriptionFetch.fetch(url, from: source) else {
+        guard case let .fetched(servers, title, incomplete) = await SubscriptionFetch.fetch(url, from: source) else {
             return XCTFail("не загружено")
         }
 
         XCTAssertEqual(servers.map(\.name), ["A", "B"])
         XCTAssertEqual(title, "Ноутбук")
+        XCTAssertTrue(incomplete)
     }
 
     func testAnswerWithoutServersOrAFailedDownloadKeepsThePreviousList() async {

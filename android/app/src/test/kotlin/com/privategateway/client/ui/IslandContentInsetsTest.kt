@@ -18,12 +18,17 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -80,7 +85,7 @@ class IslandContentInsetsTest {
         journal = (1..12).map { JournalEntry(it.toLong(), JournalLevel.Info, "event $it") },
     )
 
-    private data class Case(val navigationDp: Int, val fontScale: Float)
+    private data class Case(val navigationDp: Int, val fontScale: Float, val heightDp: Int = 720)
 
     @Test
     fun `settings footer stays above the entire island at maximum scroll`() = verify(Tab.Settings)
@@ -91,8 +96,28 @@ class IslandContentInsetsTest {
     @Test
     fun `check journal stays above the entire island at maximum scroll`() = verify(Tab.Check)
 
+    @Test
+    fun `filter actions scroll above the shield in a short window`() {
+        compose.setContent { ScreenWithIsland(Tab.Servers, Case(48, 1.3f, 320)) }
+        val search = compose.onNodeWithTag("servers.search")
+        search.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        search.assertIsFocused()
+        compose.onNodeWithTag("servers.filter").performClick()
+        search.assertIsNotFocused()
+        val done = compose.onNodeWithTag("filter.done")
+        done.assertIsNotDisplayed()
+        done.performScrollTo().assertIsDisplayed()
+        val button = done.fetchSemanticsNode()
+        val island = compose.onNodeWithTag("island.integration").fetchSemanticsNode()
+        assertEquals(button.size.height.toFloat(), button.boundsInRoot.height, 1f, "Кнопка видна целиком")
+        assertTrue(button.boundsInRoot.bottom <= island.boundsInRoot.top - with(compose.density) { PgSpace.L.toPx() } + 1f)
+        done.performClick()
+        compose.onNodeWithTag("servers.filter.panel").assertDoesNotExist()
+    }
+
     private fun verify(tab: Tab) {
-        val cases = listOf(24, 48).flatMap { navigation -> listOf(1f, 1.3f, 1.6f).map { Case(navigation, it) } }
+        val cases = listOf(24, 48).flatMap { navigation -> listOf(1f, 1.3f, 1.6f).map { Case(navigation, it) } } +
+            if (tab == Tab.Servers) listOf(Case(48, 1f, 320)) else emptyList()
         var current by mutableStateOf(cases.first())
         compose.setContent {
             // Меняются реальные размеры текста и navigation inset, а не только число, которое ожидает assertion.
@@ -115,7 +140,11 @@ class IslandContentInsetsTest {
                 else -> compose.onNodeWithTag("check.journal")
             }
             terminal.assertIsDisplayed()
-            val lastBounds = terminal.fetchSemanticsNode().boundsInRoot
+            val last = terminal.fetchSemanticsNode()
+            val lastBounds = last.boundsInRoot
+            if (tab == Tab.Servers) {
+                assertEquals(last.size.height.toFloat(), lastBounds.height, 1f, "$case: примечание не должно уходить под шапку")
+            }
             val islandBounds = compose.onNodeWithTag("island.integration").fetchSemanticsNode().boundsInRoot
             val powerBounds = compose.onNodeWithTag("power").fetchSemanticsNode().boundsInRoot
             val gap = with(compose.density) { PgSpace.L.toPx() }
@@ -148,7 +177,7 @@ class IslandContentInsetsTest {
             PgTheme {
                 val insets = rememberIslandContentInsets()
                 CompositionLocalProvider(LocalIslandContentPadding provides insets.bottomPadding) {
-                    Box(Modifier.requiredSize(384.dp, 720.dp)) {
+                    Box(Modifier.requiredSize(384.dp, case.heightDp.dp)) {
                         PgBackground {
                             when (tab) {
                                 Tab.Settings -> SettingsScreen("26.10.21", {}, {}, TunnelSettings(), {})

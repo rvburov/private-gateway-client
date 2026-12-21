@@ -28,6 +28,25 @@ public static partial class ImportParser
     /// <summary>Все форматы — для подписей на экране импорта.</summary>
     public static IReadOnlyList<string> Formats { get; } = [FormatLinks, FormatBase64, FormatSingBox, FormatClash];
 
+    /// <summary>Убирает пробелы и метки буфера только по краям, сохраняя содержимое ссылки.</summary>
+    public static string TrimLinkEdges(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        static bool Edge(char c) => char.IsWhiteSpace(c) || c is '\uFEFF' or '\u200B';
+        var start = 0;
+        var end = text.Length;
+        while (start < end && Edge(text[start]))
+        {
+            start++;
+        }
+        while (end > start && Edge(text[end - 1]))
+        {
+            end--;
+        }
+
+        return text[start..end];
+    }
+
     public static ImportBatch Parse(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -44,7 +63,7 @@ public static partial class ImportParser
 
         var format = FormatLinks;
         if (!text.Contains("://", StringComparison.Ordinal)
-            && LinkParser.DecodeBase64(text) is { } decoded
+            && LinkParser.DecodeBase64(TrimLinkEdges(text)) is { } decoded
             && decoded.Contains("://", StringComparison.Ordinal))
         {
             format = FormatBase64;
@@ -56,7 +75,7 @@ public static partial class ImportParser
         foreach (var raw in text.Split('\n'))
         {
             number++;
-            var line = raw.Trim();
+            var line = TrimLinkEdges(raw);
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal))
             {
                 continue;

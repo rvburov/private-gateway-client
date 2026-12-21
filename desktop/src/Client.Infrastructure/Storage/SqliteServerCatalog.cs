@@ -485,16 +485,16 @@ public sealed class SqliteServerCatalog : IServerCatalog, IServerStore
             ? url
             : null;
 
-    public SubscriptionUpdate? TryApplyUpdate(string subscriptionId, Uri expectedUrl, IReadOnlyList<ServerDefinition> servers)
+    public SubscriptionUpdate? TryApplyUpdate(string subscriptionId, Uri expectedUrl, IReadOnlyList<ServerDefinition> servers, bool complete = true)
     {
         lock (_gate)
         {
             return Groups.Exists(g => g.Id == subscriptionId) && SubscriptionUrl(subscriptionId) == expectedUrl
-                ? ApplyUpdate(subscriptionId, servers) : null;
+                ? ApplyUpdate(subscriptionId, servers, complete) : null;
         }
     }
 
-    public SubscriptionUpdate ApplyUpdate(string subscriptionId, IReadOnlyList<ServerDefinition> servers)
+    public SubscriptionUpdate ApplyUpdate(string subscriptionId, IReadOnlyList<ServerDefinition> servers, bool complete = true)
     {
         ArgumentNullException.ThrowIfNull(servers);
         if (servers.Count == 0)
@@ -550,17 +550,26 @@ public sealed class SqliteServerCatalog : IServerCatalog, IServerStore
             var fresh = new List<ServerDefinition>();
             foreach (var server in unmatched)
             {
+                // Точное совпадение в другой группе важнее похожего выхода в обновляемой.
+                if (elsewhere.Contains(Key(server)))
+                {
+                    continue;
+                }
+
                 var exit = Exit(server.Protocol, server.Host, server.Port, SecretText(server));
                 if (ownByExit.TryGetValue(exit, out var row) && keptIds.Add(row.Profile.Id))
                 {
                     kept.Add((row, server));
                 }
-                else if (!elsewhere.Contains(Key(server)))
+                else
                 {
                     fresh.Add(server);
                 }
             }
-            var gone = own.Where(r => !keptIds.Contains(r.Profile.Id)).ToList();
+
+            // Поврежденные строки и дубли из чужих групп не доказывают, что сервер исчез.
+            var canRemove = complete && (kept.Count > 0 || fresh.Count > 0);
+            var gone = canRemove ? own.Where(r => !keptIds.Contains(r.Profile.Id)).ToList() : [];
             var selectedGone = gone.Find(r => r.Profile.Id == _selectedId);
             removed = [.. gone.Where(r => r != selectedGone)];
 
@@ -1187,7 +1196,8 @@ public sealed class SqliteServerCatalog : IServerCatalog, IServerStore
     /// <summary>Куда подключаться: протокол, адрес, транспорт и защита — без секретов.</summary>
     private static string Endpoint(ServerDefinition s) =>
         string.Join('|', s.Protocol, s.Host.ToLowerInvariant(), s.Port, s.Transport.Kind, s.Transport.Path,
-            s.Transport.Host, s.Transport.ServiceName, s.Security.Kind, s.Security.Sni, s.Security.RealityPublicKey);
+            s.Transport.Host, s.Transport.ServiceName, s.Security.Kind, s.Security.Sni, s.Security.RealityPublicKey,
+            s.Transport.Kind == TransportKind.Xhttp ? s.Transport.Mode ?? "auto" : string.Empty);
 
     private static ServerProfile ToProfile(
         string id, Stored stored, string? groupId, string? customName, int? latencyMs, bool isFavorite, DateTimeOffset? lastUsedAt,

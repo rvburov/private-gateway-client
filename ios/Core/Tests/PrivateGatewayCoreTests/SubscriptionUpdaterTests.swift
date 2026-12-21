@@ -157,6 +157,29 @@ final class SubscriptionUpdaterTests: XCTestCase {
         XCTAssertNil(subscription.failure)
     }
 
+    func testPartialUpdateAddsValidServersAndDefersRemovalsUntilACompleteResponse() async throws {
+        let (group, ids) = try await subscribe()
+        let incoming = [Self.catalog[0], Self.catalog[3]]
+        source.serve(incoming.map(LinkWriter.write).joined(separator: "\n") + "\nbroken")
+        let partial = await updater.update(group, connected: true)
+        XCTAssertEqual(partial.outcome, .updated(added: 1, removed: 0))
+        XCTAssertTrue(partial.notices.isEmpty)
+        let retained = try await servers.servers()
+        XCTAssertEqual(retained.count, 4)
+        XCTAssertTrue(Set(ids).isSubset(of: Set(retained.map(\.id))))
+        XCTAssertTrue(retained.allSatisfy { $0.missingSince == nil })
+        let selected = try await settings.load().selectedServerId
+        XCTAssertEqual(selected, ids[1])
+
+        serve(incoming)
+        let complete = await updater.update(group, connected: true)
+        XCTAssertEqual(complete.outcome, .updated(added: 0, removed: 1))
+        XCTAssertEqual(complete.notices, [.gone(server: Self.catalog[1].name, subscription: "Провайдер")])
+        let final = try await servers.servers()
+        XCTAssertFalse(final.contains { $0.id == ids[2] })
+        XCTAssertNotNil(final.first { $0.id == ids[1] }?.missingSince)
+    }
+
     func testFailureKeepsTheOldListAndRemembersTheReasonWithItsCode() async throws {
         let (group, ids) = try await subscribe()
         source.serve("", failure: SubscriptionDownloadError(.status, status: 403))

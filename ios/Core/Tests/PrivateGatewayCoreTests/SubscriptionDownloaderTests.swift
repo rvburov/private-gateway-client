@@ -69,6 +69,7 @@ final class SubscriptionDownloaderTests: XCTestCase {
         XCTAssertEqual(content.text, "vless://a\ntrojan://b")
         XCTAssertEqual(content.title, "My VPN")
         XCTAssertEqual(StubProtocol.seen?.value(forHTTPHeaderField: "User-Agent"), SubscriptionDownloader.userAgent)
+        XCTAssertEqual(StubProtocol.seen?.value(forHTTPHeaderField: "Accept"), "*/*")
     }
 
     func testStatusIsTheFailure() async {

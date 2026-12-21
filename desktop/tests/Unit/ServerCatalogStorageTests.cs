@@ -101,6 +101,26 @@ public sealed class ServerCatalogStorageTests : IDisposable
     }
 
     [Fact]
+    public void Xhttp_modes_and_headers_stay_distinct_while_auto_and_renewed_short_id_match_after_reopening()
+    {
+        var link = $"vless://{Uuid}@192.0.2.1:443?type=xhttp&security=reality"
+            + "&sni=www.example.com&pbk=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&sid=0123abcd";
+        var stream = link + "&mode=stream-one";
+        var extra = stream + "&extra=" + Uri.EscapeDataString("""{"headers":{"X-Test":"marker-a"}}""");
+        var other = extra.Replace("marker-a", "marker-b", StringComparison.Ordinal);
+        var incoming = Parse(link + "#Default", link + "&mode=auto#Auto", stream + "#Stream", extra + "#A", other + "#B", extra + "#A");
+        var catalog = Catalog();
+        catalog.Add(incoming, null).ShouldBe(new ImportOutcome(4, 2));
+        var id = catalog.Servers.Single(s => s.Name == "A").Id;
+
+        var reopened = Catalog();
+        reopened.CountDuplicates(incoming).ShouldBe(incoming.Count);
+        var renewed = extra.Replace("sid=0123abcd", "sid=6789abcd", StringComparison.Ordinal);
+        reopened.Add(Parse(renewed + "#A"), null).ShouldBe(new ImportOutcome(0, 1, 1));
+        reopened.Definition(id)!.Security.RealityShortId.ShouldBe("6789abcd");
+    }
+
+    [Fact]
     public void Xhttp_headers_are_kept_in_the_secret_envelope_and_survive_reopening()
     {
         const string extra = """{"headers":{"Authorization":"Bearer xhttp-secret-marker"},"noGRPCHeader":true}""";

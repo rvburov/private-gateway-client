@@ -21,6 +21,7 @@ struct ServersView: View {
     var onRefresh: () -> Void
 
     @State private var filterOpen: Bool
+    @FocusState private var searchFocused: Bool
 
     init(
         texts: PgTexts, home: HomeState, query: Binding<ServerListQuery>, filterOpen: Bool = false, latencyUpdated: [String: Date] = [:],
@@ -91,7 +92,7 @@ struct ServersView: View {
         .overlayPreferenceValue(SearchFieldBounds.self) { anchor in
             GeometryReader { proxy in
                 if filterOpen, let anchor {
-                    filterLayer(below: proxy[anchor])
+                    filterLayer(below: proxy[anchor], height: proxy.size.height)
                 }
             }
         }
@@ -161,6 +162,7 @@ struct ServersView: View {
             TextField("", text: $query.search, prompt: Text(texts.androidServersSearchPlaceholder).foregroundColor(Color(PgColor.Text.muted)))
                 .pgText(PgType.body)
                 .foregroundStyle(Color(PgColor.Text.primary))
+                .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .padding(.horizontal, PgSpace.s)
@@ -168,6 +170,7 @@ struct ServersView: View {
                 .accessibilityIdentifier("servers.search")
 
             Button {
+                searchFocused = false
                 filterOpen.toggle()
             } label: {
                 PgIcon(data: PgIcons.filter, color: Color(highlighted ? PgColor.Accent.text : PgColor.Text.secondary), size: 19, lineWidth: 1.9)
@@ -204,22 +207,42 @@ struct ServersView: View {
     }
 
     /// Панель фильтра поверх вкладок и списка: на 6 ниже поля поиска и по его ширине; нажатие мимо закрывает ее.
-    private func filterLayer(below field: CGRect) -> some View {
+    private func filterLayer(below field: CGRect, height: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { filterOpen = false }
                 .accessibilityHidden(true)
-            filterPanel
-                .frame(width: field.width)
+            filterPanel(below: field, height: height)
                 .padding(.leading, field.minX)
-                .padding(.top, field.maxY + CGFloat(PgSpace.xs))
         }
+    }
+
+    /// При малой высоте окна или крупном шрифте список прокручивается внутри панели.
+    /// Если клавиатура оставила меньше двух строк, поднимаем панель выше поля поиска.
+    func filterPanel(below field: CGRect, height: CGFloat) -> some View {
+        let bottom = max(0, height - CGFloat(PgLayout.scrollBottomPadding))
+        let top = min(field.maxY + CGFloat(PgSpace.xs), max(0, bottom - 2 * CGFloat(PgLayout.touchTarget)))
+        return ViewThatFits(in: .vertical) {
+            filterContents.fixedSize(horizontal: false, vertical: true)
+            ScrollView { filterContents }
+        }
+        .frame(width: field.width)
+        .background(RoundedRectangle(cornerRadius: PgRadius.card, style: .continuous).fill(Color(PgColor.Surface.solid)))
+        .clipShape(RoundedRectangle(cornerRadius: PgRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: PgRadius.card, style: .continuous).strokeBorder(Color(PgColor.Line.border), lineWidth: 1))
+        .pgShadow(PgShadow.popup)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { filterOpen = false }
+        .accessibilityIdentifier("servers.filter.panel")
+        .frame(maxHeight: bottom - top, alignment: .top)
+        .padding(.top, top)
     }
 
     /// «Фильтр и сортировка» (.popup.sv-pop): протоколы, что есть в списке, — флажки в две колонки; порядок — сегменты «По
     /// пингу | По названию»; слева «Сбросить», справа «Готово».
-    private var filterPanel: some View {
+    private var filterContents: some View {
         VStack(alignment: .leading, spacing: PgSpace.l) {
             Overline(text: texts.serversFilterProtocols)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: PgSpace.s), GridItem(.flexible())], alignment: .leading, spacing: 2) {
@@ -253,13 +276,6 @@ struct ServersView: View {
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: PgRadius.card, style: .continuous).fill(Color(PgColor.Surface.solid)))
-        .overlay(RoundedRectangle(cornerRadius: PgRadius.card, style: .continuous).strokeBorder(Color(PgColor.Line.border), lineWidth: 1))
-        .pgShadow(PgShadow.popup)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { filterOpen = false }
-        .accessibilityIdentifier("servers.filter.panel")
     }
 
     /// Вкладки «Все · N», «Избранные», «Недавние» — сегменты (RadioButton.segment десктопа).

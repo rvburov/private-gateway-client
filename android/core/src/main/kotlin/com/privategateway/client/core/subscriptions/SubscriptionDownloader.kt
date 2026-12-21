@@ -54,6 +54,8 @@ class SubscriptionDownloader(
                 // Каждый переход открывается тем же способом: закрепленная VPN Network не заменяется сетью по умолчанию.
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("User-Agent", USER_AGENT)
+                // Сервер выдаёт страницу для браузера при Accept с text/html. Не полагаемся на системный заголовок.
+                connection.setRequestProperty("Accept", "*/*")
                 connection.setRequestProperty("Accept-Encoding", "gzip")
                 val status = connection.responseCode
                 if (status in listOf(301, 302, 303, 307, 308)) {

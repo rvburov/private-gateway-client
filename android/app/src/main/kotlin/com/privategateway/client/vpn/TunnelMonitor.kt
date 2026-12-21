@@ -25,6 +25,15 @@ class TunnelMonitor @Inject constructor() {
     /** Android закрыл сеть приложению: «Блокировать подключения без VPN», а туннеля нет (Android 10+). */
     val blocked: StateFlow<Boolean> = closed.asStateFlow()
 
+    /**
+     * Пока шла проба, могли успеть пройти и запуск, и возврат в то же состояние (например, Ошибка → Ошибка).
+     * Каждая такая граница получает свой объект даже при совпадении времени вплоть до миллисекунды.
+     */
+    internal fun trackSession(): () -> Boolean {
+        val started = baseline
+        return { baseline === started }
+    }
+
     fun setBlocked(value: Boolean) {
         closed.value = value
     }

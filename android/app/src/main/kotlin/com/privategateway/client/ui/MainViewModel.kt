@@ -25,6 +25,7 @@ import com.privategateway.client.core.vpn.SystemVpnView
 import com.privategateway.client.core.vpn.TunnelErrors
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.core.vpn.TunnelStatus
+import com.privategateway.client.data.LatencyCheck
 import com.privategateway.client.data.ServerRepository
 import com.privategateway.client.data.CountryLookup
 import com.privategateway.client.data.SettingsRepository
@@ -88,6 +89,7 @@ data class MainUi(
     val network: PhoneNetworkKind? = null,
     /** Список серверов прочитан из базы: до этого пустой список не значит «серверов нет» (первый запуск, доска 10). */
     val loaded: Boolean = false,
+    val latencyChecks: Map<String, LatencyCheck> = emptyMap(),
 ) {
     /** Android закрыл интернет без туннеля — «Блокировать подключения без VPN» (решение 445). */
     val closedWithoutTunnel: Boolean get() = SystemVpnView.closedWithoutTunnel(status.state, blocked)
@@ -232,12 +234,20 @@ data class ImportUi(
     val removed: Int = 0,
     /** Что не вышло у источника: в буфере нет текста, файл не прочитан. */
     val problem: Message? = null,
+    /** Единственная ссылка уже есть в списке, в том числе под другим названием. */
+    val duplicateName: String? = null,
 ) {
     /** Разобранных серверов — строки без ошибок. */
     val parsed: Int get() = batch?.let { it.found - it.failed } ?: 0
 
     /** Новых — разобранные без дублей: столько добавит «Добавить» (NewText десктопа). */
     val fresh: Int get() = (parsed - duplicates).coerceAtLeast(0)
+
+    /** Обновление параметров подписки возможно и без новых серверов, но не по поврежденному списку дублей. */
+    val incompleteUpdate: Boolean get() = existing != null && fresh == 0 && (batch?.failed ?: 0) > 0
+
+    val canImport: Boolean
+        get() = !adding && added == null && parsed > 0 && !incompleteUpdate && (existing != null || fresh > 0 || renewals > 0)
 }
 
 @HiltViewModel
@@ -260,7 +270,6 @@ class MainViewModel @Inject constructor(
     private val countries: CountryLookup = CountryLookup.NONE,
 ) : ViewModel() {
     private val webIp = MutableStateFlow(WebIp())
-    val latencyChecks = servers.latencyChecks
     val latencyProgress = meter.progress
 
     // Состояние замеров внешнего IP — до init: подписка в init идет сразу (Main.immediate) и уже пишет сюда.
@@ -270,12 +279,12 @@ class MainViewModel @Inject constructor(
 
     val ui: StateFlow<MainUi> = combine(
         monitor.status.combine(monitor.blocked) { status, blocked -> status to blocked },
-        servers.servers,
+        servers.servers.combine(servers.latencyChecks) { list, checks -> list to checks },
         settings.selectedServerId,
         servers.subscriptionRefs,
         combine(meter.measuring, webIp, networks.networks) { measuring, ip, list -> Triple(measuring, ip, HomeNetwork.pick(list)?.kind) },
-    ) { (status, blocked), list, selected, groups, (measuring, ip, network) ->
-        MainUi(status, list, selected, groups, measuring, blocked, ip, network, loaded = true)
+    ) { (status, blocked), (list, checks), selected, groups, (measuring, ip, network) ->
+        MainUi(status, list, selected, groups, measuring, blocked, ip, network, loaded = true, latencyChecks = checks)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, MainUi())
 
     /**
@@ -676,6 +685,7 @@ class MainViewModel @Inject constructor(
                             batch,
                             duplicates = count.duplicates,
                             renewals = count.renewals,
+                            duplicateName = count.duplicateName,
                             name = suggested ?: it.name,
                             source = it.source,
                         )
@@ -731,6 +741,7 @@ class MainViewModel @Inject constructor(
                     url = url,
                     insecure = SubscriptionAddress.insecure(url),
                     existing = existing,
+                    duplicateName = count.duplicateName.takeIf { existing == null },
                     name = it.name.ifBlank { SubscriptionFetch.suggestName(content.title, url) },
                     source = it.source,
                     renewals = count.renewals,
@@ -777,7 +788,7 @@ class MainViewModel @Inject constructor(
     fun add() {
         val current = importState.value
         val batch = current.batch ?: return
-        if (current.added != null || current.adding) {
+        if (current.added != null || current.adding || current.parsed == 0 || current.incompleteUpdate) {
             return
         }
 
@@ -788,7 +799,7 @@ class MainViewModel @Inject constructor(
             // Та же подписка уже есть — обновить ее, как «Обновить»: новые — в нее, пропавшие из подписки — удалить (решение 528).
             val existing = current.url?.let { servers.subscriptionFor(it) }
             if (existing != null) {
-                val update = servers.applyUpdate(existing, parsed, settings.selectedServerId.first())
+                val update = servers.applyUpdate(existing, parsed, settings.selectedServerId.first(), partial = batch.failed > 0)
                 val group = servers.groups.first().firstOrNull { it.id == existing }?.name ?: current.existing
                 importState.update {
                     if (it.batch === batch) {

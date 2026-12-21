@@ -393,7 +393,7 @@ public actor ServerStore {
     /// Новый список подписки (`SubscriptionMerge`): свои серверы узнаются и остаются со своим названием, избранным, задержкой и
     /// временем выбора; новые добавляются в группу; пропавшие удаляются, кроме выбранного — он помечается «пропал из подписки»
     /// и остается, пока выбран. Подписка — «обновлена сейчас», прошлая неудача снята.
-    public func applyUpdate(_ id: String, incoming: [ServerDefinition], selectedId: String?) throws -> UpdateResult {
+    public func applyUpdate(_ id: String, incoming: [ServerDefinition], selectedId: String?, incomplete: Bool = false) throws -> UpdateResult {
         var state = try read()
         guard let index = state.subscriptions.firstIndex(where: { $0.id == id }) else {
             return UpdateResult(added: 0, removed: 0, selected: .none, selectedName: nil)
@@ -416,7 +416,9 @@ public actor ServerStore {
             }
         }
 
-        let merge = SubscriptionMerge.merge(own: own, incoming: incoming, elsewhere: elsewhere, selectedId: selectedId, unreadable: unreadable)
+        let merge = SubscriptionMerge.merge(
+            own: own, incoming: incoming, elsewhere: elsewhere, selectedId: selectedId, unreadable: unreadable, incomplete: incomplete
+        )
         let missing = merge.missing.flatMap { missingId in state.servers.first { $0.id == missingId } }
         for (keptId, server) in merge.kept {
             guard let at = state.servers.firstIndex(where: { $0.id == keptId }) else {

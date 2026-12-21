@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 // Случаи десктопа (SubscriptionUpdateTests): что остается, что добавляется и удаляется, что с выбранным.
 class SubscriptionMergeTest {
@@ -127,6 +128,36 @@ class SubscriptionMergeTest {
     }
 
     @Test
+    fun `only duplicates from another group cannot replace own servers even on the same exit`() {
+        val own = stored("trojan://pw-a@198.51.100.1:443#A", "trojan://pw-b@198.51.100.2:443#B")
+        val other = server("trojan://pw-a@198.51.100.1:443?sni=example.org#Other")
+        val result = SubscriptionMerge.merge(own, listOf(other), setOf(ServerKeys.key(other)), selectedId = "s1")
+        assertTrue(result.kept.isEmpty())
+        assertTrue(result.added.isEmpty())
+        assertTrue(result.removed.isEmpty())
+        assertNull(result.missing)
+        assertEquals(SelectedChange.None, result.selected)
+    }
+
+    @Test
+    fun `partial list can update and add but only a complete list can remove or mark missing`() {
+        val own = stored("trojan://pw-a@198.51.100.1:443#A", "trojan://pw-b@198.51.100.2:443#B", "trojan://pw-c@198.51.100.3:443#C")
+        val incoming = listOf(server("trojan://pw-a@198.51.100.1:443#A2"), server("trojan://pw-d@198.51.100.4:443#D"))
+        val unreadable = listOf(UnreadableServer("u1", "U"))
+        val partial = SubscriptionMerge.merge(own, incoming, emptySet(), "s1", unreadable, partial = true)
+        assertEquals("A2", partial.kept.single().second.name)
+        assertEquals(listOf("D"), partial.added.map { it.name })
+        assertTrue(partial.removed.isEmpty())
+        assertNull(partial.missing)
+        assertEquals(SelectedChange.None, partial.selected)
+
+        val complete = SubscriptionMerge.merge(own, incoming, emptySet(), "s1", unreadable)
+        assertEquals(listOf("s2", "u1"), complete.removed)
+        assertEquals("s1", complete.missing)
+        assertEquals(SelectedChange.Missing, complete.selected)
+    }
+
+    @Test
     fun `repeated servers in the new list count once`() {
         val result = SubscriptionMerge.merge(
             emptyList(),
@@ -140,6 +171,27 @@ class SubscriptionMergeTest {
     @Test
     fun `empty list never replaces a subscription`() {
         assertFailsWith<IllegalArgumentException> { SubscriptionMerge.merge(stored("trojan://pw-a@198.51.100.1:443#A"), emptyList(), emptySet(), null) }
+    }
+
+    @Test
+    fun `xhttp modes and headers stay distinct while auto and renewed short id match`() {
+        val base = "vless://11111111-2222-3333-4444-555555555555@192.0.2.1:443?type=xhttp&security=reality" +
+            "&sni=www.example.com&pbk=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&sid=0123abcd"
+        val stream = "$base&mode=stream-one"
+        val extra = "$stream&extra=%7B%22headers%22%3A%7B%22X-Test%22%3A%22marker-a%22%7D%7D"
+        val a = server("$extra#A")
+        val b = server(extra.replace("marker-a", "marker-b") + "#B")
+        val incoming = listOf(server("$base#Default"), server("$base&mode=auto#Auto"), server("$stream#Stream"), a, b, a)
+        val result = SubscriptionMerge.merge(emptyList(), incoming, emptySet(), null)
+        assertEquals(listOf("Default", "Stream", "A", "B"), result.added.map { it.name })
+        assertTrue(ServerKeys.endpoint(a) == ServerKeys.endpoint(server(stream)), "заголовки не входят в открытый адрес")
+        assertTrue(ServerKeys.exit(a) != ServerKeys.exit(b))
+
+        val renewed = server(extra.replace("sid=0123abcd", "sid=6789abcd") + "#A")
+        assertTrue(ServerKeys.key(a) == ServerKeys.key(renewed))
+        val update = SubscriptionMerge.merge(listOf(StoredServer("s0", a)), listOf(renewed), emptySet(), "s0")
+        assertEquals("s0", update.kept.single().first)
+        assertEquals("6789abcd", update.kept.single().second.security.realityShortId)
     }
 
     @Test

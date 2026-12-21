@@ -41,15 +41,14 @@ import com.privategateway.client.core.vpn.TunPlan
 import com.privategateway.client.core.vpn.TunnelErrors
 import com.privategateway.client.core.vpn.TunnelGuard
 import com.privategateway.client.core.vpn.StartCheck
-import com.privategateway.client.core.vpn.TunnelProbe
+import com.privategateway.client.core.vpn.TunnelHealth
+import com.privategateway.client.core.vpn.TunnelProbeResult
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.core.vpn.TunnelStatus
 import com.privategateway.client.core.xray.XrayConfig
 import com.privategateway.client.core.xray.SubscriptionProxy
 import java.net.ServerSocket
 import java.net.InetAddress
-import java.net.URL
-import java.net.URLConnection
 import java.util.UUID
 import com.privategateway.client.data.ServerRepository
 import com.privategateway.client.data.SettingsRepository
@@ -243,6 +242,7 @@ class GatewayVpnService : VpnService() {
         work?.cancel()
         stopGuard()
         work = scope.launch {
+            val health = TunnelHealth()
             val connected = lock.withLock {
                 currentCoroutineContext().ensureActive()
                 localOnly = filter
@@ -258,7 +258,7 @@ class GatewayVpnService : VpnService() {
                     return@withLock false
                 }
                 if (signedIn && filter) settings.requireManualConnection()
-                val error = if (!signedIn) refused() else attempt(0) ?: verify() ?: signedOutMeanwhile()
+                val error = if (!signedIn) refused() else attempt(0) ?: verify(health) ?: signedOutMeanwhile()
                 if (destroyed) {
                     stopCore()
                     monitor.set(if (error != null) TunnelStatus(state = TunnelState.Error, error = error) else TunnelStatus())
@@ -273,7 +273,7 @@ class GatewayVpnService : VpnService() {
             }
 
             if (connected && !localOnly) {
-                startGuard()
+                startGuard(health)
             }
         }
     }
@@ -328,29 +328,30 @@ class GatewayVpnService : VpnService() {
      * держит интернет закрытым. Не ответил — код «Сервер не отвечает»: «Ошибка» и уведомление с «Повторить» и «Выбрать сервер».
      * Пробы — до конца «Таймаута подключения», каждая — строкой в журнал «Проверки» (номер, вид отказа, мс).
      */
-    private suspend fun verify(): String? {
+    private suspend fun verify(health: TunnelHealth): String? {
         if (localOnly) return null
         val timeout = settings.tunnel.first().connection.probeTimeoutMs
-        val started = SystemClock.elapsedRealtime()
-        // Проба — через нашу сеть VPN: сразу после establish() сеть приложения по умолчанию бывает еще прежней, и проба
-        // ушла бы мимо туннеля или в отказ «Блокировать подключения без VPN». Сети нет за 3 с — сеть по умолчанию, как
-        // раньше.
-        val network = subscriptionNetwork.await(StartCheck.NETWORK_WAIT_MS)
-        journal.info("start check  network=" + if (network != null) "vpn" else "default")
-        val open: (URL) -> URLConnection = { url -> network?.openConnection(url) ?: url.openConnection() }
+        journal.info("start check  network=vpn")
         val answered = StartCheck.answers(
-            budgetMs = timeout - (SystemClock.elapsedRealtime() - started),
+            budgetMs = timeout,
             probeTimeoutMs = timeout,
             clock = SystemClock::elapsedRealtime,
             report = { probe -> if (probe.answered) journal.info(probe.line()) else journal.warning(probe.line()) },
-        ) { TunnelProbe.probe(StartCheck.TARGET, timeout.toInt(), open) }
+        ) { probeTunnel(health, timeout) }
         if (answered) {
             return null
         }
 
         journal.error("no answer through the tunnel before protected")
-        noteServerTcp()
+        noteServerTcp(up?.id)
         return TunnelErrors.SERVER_NOT_RESPONDING
+    }
+
+    private suspend fun probeTunnel(health: TunnelHealth, timeout: Long): TunnelProbeResult {
+        val routing = applied.value?.routing ?: return TunnelProbeResult("VpnNotReady")
+        return health.probe(routing, timeout) { target ->
+            subscriptionNetwork.probe(target, timeout.toInt())
+        }
     }
 
     /**
@@ -358,8 +359,8 @@ class GatewayVpnService : VpnService() {
      * Отличает «мобильная сеть или провайдер не пускают к серверу» от «сервер отвечает, но профиль не принят» (отчет Android
      * 2026-11-05: сотовая сеть, PGC-NET-001 без причины), как служба десктопа (Gateway.Delay).
      */
-    private suspend fun noteServerTcp() {
-        val id = settings.selectedServerId.first() ?: return
+    private suspend fun noteServerTcp(id: String?) {
+        if (id == null) return
         val server = servers.load(id) ?: return
         journal.warning(withContext(Dispatchers.IO) { ServerTcp.verdict(this@GatewayVpnService, server) })
     }
@@ -399,13 +400,12 @@ class GatewayVpnService : VpnService() {
      * «Переподключение», при отказе — «Ошибка» с кодом. Сеть сменилась ([watchNetwork]) или телефон проснулся — сразу.
      * Ответа сервера проба ждет «Таймаут подключения» («Подключение и ядро»): новый срок — со следующей пробы.
      */
-    private fun startGuard() {
+    private fun startGuard(health: TunnelHealth) {
         val guardian = TunnelGuard(
             clock = SystemClock::elapsedRealtime,
             policy = { settings.reconnect.first() },
             probe = {
-                val timeout = settings.tunnel.first().connection.probeTimeoutMs.toInt()
-                withContext(Dispatchers.IO) { TunnelProbe.answers(timeoutMs = timeout) }
+                probeTunnel(health, settings.tunnel.first().connection.probeTimeoutMs).answered
             },
             // Переподключение — тоже подключение: без входа туннель не поднимается, страж сдается с «Нет доступа».
             restart = { number -> lock.withLock { signedOutMeanwhile() ?: attempt(number) } },
@@ -416,7 +416,10 @@ class GatewayVpnService : VpnService() {
                     monitor.update { it.copy(state = TunnelState.Reconnecting, since = null, attempt = attempt) }
                     foreground(notification(getString(R.string.status_reconnecting_title), up?.name))
                     // Первый обрыв — проба сервера мимо туннеля в журнал, не задерживая переподключение.
-                    if (attempt == 1) scope.launch { noteServerTcp() }
+                    if (attempt == 1) {
+                        val id = up?.id
+                        scope.launch { noteServerTcp(id) }
+                    }
                 }
 
                 override suspend fun protectedAgain() {

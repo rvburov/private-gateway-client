@@ -31,6 +31,14 @@ class SubscriptionAddressTest {
     }
 
     @Test
+    fun `invisible clipboard marks are removed only at the edges`() {
+        val url = "https://example.com/sub/fake%2Btoken?key=a+b%2Fc#tag"
+        assertEquals(url, SubscriptionAddress.parse(" \uFEFF\u200B$url\u200B \n")?.toString())
+        assertNull(SubscriptionAddress.parse("https://example.com/sub/fake\nnext"))
+        assertNull(SubscriptionAddress.parse("ht\u200Btps://example.com/sub/fake"))
+    }
+
+    @Test
     fun `only http and https with a host are subscriptions`() {
         assertNotNull(SubscriptionAddress.parse("  https://example.com/sub  "))
         assertNull(SubscriptionAddress.parse("vless://11111111-2222-3333-4444-555555555555@example.com:443"))

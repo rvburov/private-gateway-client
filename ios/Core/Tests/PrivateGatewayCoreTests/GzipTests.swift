@@ -19,6 +19,7 @@ final class GzipTests: XCTestCase {
     }
 
     func testOptionalHeaderFieldsAreSkipped() throws {
+        let allFields: [UInt8] = [1, 0, 9] + Array("a\0b\0".utf8) + [0xAB, 0xCD]
         let cases: [(UInt8, [UInt8])] = [
             (0, []),
             (1, []),
@@ -26,7 +27,7 @@ final class GzipTests: XCTestCase {
             (8, Array("country.bin".utf8) + [0]),
             (16, Array("note".utf8) + [0]),
             (2, [0xAB, 0xCD]),
-            (4 | 8 | 16 | 2, [1, 0, 9] + Array("a".utf8) + [0] + Array("b".utf8) + [0] + [0xAB, 0xCD]),
+            (4 | 8 | 16 | 2, allFields),
         ]
         for (flags, fields) in cases {
             let member = try Gzip.member(file(flags: flags, fields: fields))

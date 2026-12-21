@@ -37,7 +37,11 @@ class ProtectedSubscriptionDownloaderTest {
         val origin = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
         origin.createContext("/") { exchange ->
             originAuth.set(exchange.requestHeaders.getFirst("Proxy-Authorization"))
-            val body = "server-only".toByteArray()
+            val body = if (exchange.requestHeaders.getFirst("Accept") == "*/*") {
+                "server-only".toByteArray()
+            } else {
+                "<html/>".toByteArray()
+            }
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }

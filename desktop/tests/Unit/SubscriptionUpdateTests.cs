@@ -128,6 +128,39 @@ public sealed class SubscriptionUpdateTests : IDisposable
     }
 
     [Fact]
+    public void Only_duplicates_in_another_group_cannot_replace_a_subscription_with_the_same_exit()
+    {
+        var catalog = Catalog();
+        var id = Import(catalog, "trojan://pw-a@198.51.100.1:443?sni=a.example.org#A", "trojan://pw-b@198.51.100.2:443#B");
+        var other = Parse("trojan://pw-a@198.51.100.1:443?sni=c.example.org#C");
+        catalog.Add(other, null);
+        var a = ServerId(catalog, "A");
+
+        catalog.ApplyUpdate(id, other).ShouldBe(new SubscriptionUpdate(0, 0, 0, SelectedServerChange.None));
+
+        var reopened = Catalog();
+        reopened.Servers.Select(s => s.Name).ShouldBe(["A", "B", "C"], ignoreOrder: true);
+        reopened.Selected!.MissingSince.ShouldBeNull();
+        reopened.Definition(a)!.Security.Sni.ShouldBe("a.example.org");
+    }
+
+    [Fact]
+    public async Task Incomplete_subscription_adds_valid_servers_without_losing_missing_entries()
+    {
+        var catalog = Catalog();
+        var id = Import(catalog, "trojan://pw-a@198.51.100.1:443#A", "trojan://pw-b@198.51.100.2:443#B");
+        _downloads.Text = "trojan://pw-c@198.51.100.3:443#C\nbroken";
+
+        var result = await Updater(catalog).UpdateAsync(id, Ct);
+
+        result.Update.ShouldBe(new SubscriptionUpdate(1, 0, 0, SelectedServerChange.None));
+        var reopened = Catalog();
+        reopened.Servers.Select(s => s.Name).ShouldBe(["A", "B", "C"], ignoreOrder: true);
+        reopened.Selected!.MissingSince.ShouldBeNull();
+        reopened.ApplyUpdate(id, Parse("trojan://pw-c@198.51.100.3:443#C")).Removed.ShouldBe(1);
+    }
+
+    [Fact]
     public void Empty_list_never_replaces_a_subscription()
     {
         var catalog = Catalog();

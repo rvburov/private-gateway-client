@@ -210,21 +210,24 @@ public enum ServerKeys {
             server.security.kind.rawValue,
             server.security.sni ?? "",
             server.security.realityPublicKey ?? "",
+            server.transport.kind == .xhttp ? (server.transport.mode ?? "auto") : "",
         ].joined(separator: "|")
     }
 
     /// Дубль при импорте и точное совпадение при обновлении подписки.
     public static func key(_ server: ServerDefinition) -> String {
-        endpoint(server) + "|" + credentials(server.credentials)
+        endpoint(server) + "|" + credentials(server)
     }
 
-    /// Выход сервера: протокол, адрес, порт и данные доступа — без транспорта и защиты.
+    /// Выход сервера: протокол, адрес, порт и данные доступа. Режим транспорта и защита могут измениться.
     public static func exit(_ server: ServerDefinition) -> String {
-        [server.protocol.rawValue, server.host.lowercased(), String(server.port), credentials(server.credentials)].joined(separator: "|")
+        [server.protocol.rawValue, server.host.lowercased(), String(server.port), credentials(server)].joined(separator: "|")
     }
 
-    private static func credentials(_ credentials: ServerCredentials) -> String {
-        [credentials.uuid, credentials.password, credentials.obfsPassword, credentials.privateKey, credentials.presharedKey]
+    // В заголовках XHTTP могут быть токены. Сравниваем нормализованный extra только в секретной части ключа.
+    private static func credentials(_ server: ServerDefinition) -> String {
+        let credentials = server.credentials
+        return [credentials.uuid, credentials.password, credentials.obfsPassword, credentials.privateKey, credentials.presharedKey, server.transport.extraJson]
             .map { $0 ?? "" }
             .joined(separator: "|")
     }

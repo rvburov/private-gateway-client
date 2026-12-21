@@ -63,7 +63,12 @@ class ProtectedSubscriptionDownloader(
             while (true) {
                 valid()
                 request.check()
-                val call = client.newCall(Request.Builder().url(target.toString()).header("User-Agent", SubscriptionDownloader.USER_AGENT).build())
+                val call = client.newCall(
+                    Request.Builder().url(target.toString())
+                        .header("User-Agent", SubscriptionDownloader.USER_AGENT)
+                        .header("Accept", "*/*")
+                        .build(),
+                )
                 call.timeout().deadlineNanoTime(deadline)
                 request.onCancel { call.cancel() }
                 call.execute().use { response ->

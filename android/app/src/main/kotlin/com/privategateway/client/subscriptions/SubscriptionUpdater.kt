@@ -154,7 +154,7 @@ class SubscriptionUpdater @Inject constructor(
                 is FetchResult.Failed -> failed(id, name, result.failure, result.status, scheduled)
                 is FetchResult.Fetched -> {
                     val selected = settings.selectedServerId.first()
-                    val update = servers.applyUpdate(id, result.servers, selected)
+                    val update = servers.applyUpdate(id, result.servers, selected, partial = result.partial)
                     Log.i(TAG, "subscription: +${update.added} -${update.removed} ${update.selected}")
                     val server = update.selectedName
                     if (subscriptions.notifySelected && server != null) {

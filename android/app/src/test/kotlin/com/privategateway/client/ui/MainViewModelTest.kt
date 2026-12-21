@@ -379,7 +379,9 @@ class MainViewModelTest {
         model.closeImport()
 
         model.preview(link)
-        wait { model.importing.first { it.batch != null } }
+        val duplicate = wait { model.importing.first { it.batch != null } }
+        assertEquals(wait { servers.servers.first() }.single().displayName, duplicate.duplicateName)
+        assertFalse(duplicate.canImport)
         model.add()
         val result = wait { model.importing.first { it.added != null } }
         assertEquals(0, result.added)
@@ -495,6 +497,68 @@ class MainViewModelTest {
         assertEquals(R.string.subs_updated, message.text)
         assertEquals(listOf("Провайдер", "1", "1"), message.args.toList())
         assertEquals(1, wait { servers.groups.first() }.size, "вторая группа не появилась")
+    }
+
+    @Test
+    fun `partial reimport adds valid rows without deleting the previous profiles`() {
+        val address = "https://example.com/sub/feed"
+        val first = "trojan://pw-a@198.51.100.1:443#A"
+        val second = "trojan://pw-b@198.51.100.2:443#B"
+        val third = "trojan://pw-c@198.51.100.3:443#C"
+        source.content = SubscriptionContent("$first\n$second", "Провайдер")
+        model.fromClipboard(address)
+        wait { model.importing.first { it.batch != null } }
+        model.add()
+        wait { model.importing.first { it.added == 2 } }
+        model.closeImport()
+
+        source.content = SubscriptionContent("$first\nbroken\n$third", "Провайдер")
+        model.fromClipboard(address)
+        assertTrue(wait { model.importing.first { it.batch != null } }.canImport)
+        model.add()
+        val done = wait { model.importing.first { it.added != null } }
+        assertEquals(1, done.added)
+        assertEquals(0, done.removed)
+        assertEquals(setOf("A", "B", "C"), wait { servers.servers.first() }.map { it.linkName }.toSet())
+    }
+
+    @Test
+    fun `pasting the same subscription can replace a short id without adding a server`() {
+        val address = "https://example.com/sub/feed"
+        val link = Fixtures.testdata.resolve("links/vless/reality-vision.txt").readText().trim()
+        val other = Fixtures.testdata.resolve("links/trojan/ws.txt").readText().trim()
+        source.content = SubscriptionContent("$link\n$other", "Провайдер")
+        model.fromClipboard(address)
+        wait { model.importing.first { it.batch != null } }
+        model.add()
+        wait { model.importing.first { it.added == 2 } }
+        val id = assertNotNull(wait { settings.selectedServerId.first() })
+        model.closeImport()
+
+        // Поврежденная вторая строка не должна удалять второй рабочий профиль.
+        val changed = link.replace("sid=0123abcd", "sid=6789abcd")
+        source.content = SubscriptionContent("$changed\nnot-a-link", "Провайдер")
+        model.fromClipboard(address)
+        val invalid = wait { model.importing.first { it.batch != null } }
+        assertFalse(invalid.canImport)
+        model.add()
+        assertFalse(model.importing.value.adding)
+        assertEquals(2, wait { servers.servers.first() }.size)
+        assertEquals("0123abcd", wait { servers.load(id) }?.security?.realityShortId)
+
+        source.content = SubscriptionContent(changed, "Провайдер")
+        model.fromClipboard(address)
+        val ready = wait { model.importing.first { it.batch != null } }
+        assertEquals(0, ready.fresh)
+        assertEquals(0, ready.renewals)
+        assertTrue(ready.canImport)
+        model.add()
+        val done = wait { model.importing.first { it.added != null } }
+        assertEquals(0, done.added)
+        assertEquals(1, done.removed)
+        assertEquals(id, wait { servers.servers.first() }.single().id)
+        assertEquals(id, wait { settings.selectedServerId.first() })
+        assertEquals("6789abcd", wait { servers.load(id) }?.security?.realityShortId)
     }
 
     @Test

@@ -19,7 +19,11 @@ public sealed class SubscriptionDownloaderTests
     [Fact]
     public async Task Body_comes_back_as_utf8_text()
     {
-        var downloader = Downloader(_ => Ok("vless://… #Нидерланды"));
+        var downloader = Downloader(request =>
+        {
+            request.Headers.Accept.ToString().ShouldBe("*/*");
+            return Ok("vless://… #Нидерланды");
+        });
 
         (await downloader.DownloadAsync(Url, Ct)).ShouldBe(new SubscriptionContent("vless://… #Нидерланды", null));
     }

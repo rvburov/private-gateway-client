@@ -28,6 +28,11 @@ public enum ImportParser {
     /// Все форматы — для подписей на экране импорта.
     public static let formats = [formatLinks, formatBase64, formatSingBox, formatClash]
 
+    /// Убираем метки буфера по краям, не меняя значимые символы внутри самой ссылки.
+    static func trimLinkEdges(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}\u{200B}")))
+    }
+
     public static func parse(_ input: String) -> ImportBatch {
         var text = String(Substring(input.unicodeScalars.drop(while: { $0 == "\u{FEFF}" })))
         let trimmed = TextKit.trimStart(text)
@@ -40,14 +45,14 @@ public enum ImportParser {
         }
 
         var format = formatLinks
-        if !text.contains("://"), let decoded = LinkParser.decodeBase64(text), decoded.contains("://") {
+        if !text.contains("://"), let decoded = LinkParser.decodeBase64(trimLinkEdges(text)), decoded.contains("://") {
             format = formatBase64
             text = decoded
         }
 
         var lines: [ImportLine] = []
         for (index, raw) in TextKit.lines(text).enumerated() {
-            let line = TextKit.trim(raw)
+            let line = trimLinkEdges(raw)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") {
                 continue
             }

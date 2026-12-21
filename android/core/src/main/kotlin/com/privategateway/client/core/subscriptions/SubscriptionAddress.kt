@@ -1,5 +1,6 @@
 package com.privategateway.client.core.subscriptions
 
+import com.privategateway.client.core.links.trimLinkEdges
 import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
@@ -20,7 +21,7 @@ object SubscriptionAddress {
     /** Адрес подписки: http или https с сервером; иначе null. */
     fun parse(text: String): URI? {
         val uri = try {
-            URI(text.trim())
+            URI(text.trimLinkEdges())
         } catch (_: URISyntaxException) {
             return null
         }

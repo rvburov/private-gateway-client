@@ -38,6 +38,23 @@ class SubscriptionDownloaderTest {
     }
 
     @Test
+    fun `request asks for profiles even after a redirect`() {
+        serve("/start", status = 302, headers = mapOf("Location" to "/sub"))
+        server.createContext("/sub") { exchange ->
+            val accept = exchange.requestHeaders.getFirst("Accept").orEmpty()
+            val body = if ("text/html" in accept || accept.isEmpty()) "<html/>" else "profile"
+            exchange.sendResponseHeaders(200, body.length.toLong())
+            exchange.responseBody.use { it.write(body.toByteArray()) }
+        }
+        val downloader = SubscriptionDownloader(openConnection = {
+            (it.toURL().openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Accept", "text/html, */*")
+            }
+        })
+        assertEquals("profile", downloader.download(URI("$base/start")).text)
+    }
+
+    @Test
     fun `text and title come back`() {
         serve("/sub/token", headers = mapOf("Profile-Title" to "base64:0J3QvtGD0YLQsdGD0Lo="), body = "vless://a\nvless://b".toByteArray())
         val content = SubscriptionDownloader().download(URI("$base/sub/token"))

@@ -51,7 +51,8 @@ public struct SubscriptionMergeResult: Sendable {
 public enum SubscriptionMerge {
     /// Пустой список подписку не заменяет — прошлый остается: вызывающий проверяет это до слияния (`SubscriptionFetch`).
     public static func merge(
-        own: [StoredServer], incoming: [ServerDefinition], elsewhere: Set<String>, selectedId: String?, unreadable: [UnreadableServer] = []
+        own: [StoredServer], incoming: [ServerDefinition], elsewhere: Set<String>, selectedId: String?,
+        unreadable: [UnreadableServer] = [], incomplete: Bool = false
     ) -> SubscriptionMergeResult {
         precondition(!incoming.isEmpty, "Пустой список не заменяет подписку — прошлый остается")
         var byKey: [String: StoredServer] = [:]
@@ -78,7 +79,8 @@ public enum SubscriptionMerge {
 
             if let stored = byKey[key], keptIds.insert(stored.id).inserted {
                 kept.append((stored.id, server))
-            } else {
+            } else if !elsewhere.contains(key) {
+                // Дубль из другой группы не должен подменять свой сервер с тем же выходом.
                 unmatched.append(server)
             }
         }
@@ -87,9 +89,14 @@ public enum SubscriptionMerge {
         for server in unmatched {
             if let stored = byExit[ServerKeys.exit(server)], keptIds.insert(stored.id).inserted {
                 kept.append((stored.id, server))
-            } else if !elsewhere.contains(ServerKeys.key(server)) {
+            } else {
                 added.append(server)
             }
+        }
+
+        // Неполный ответ или одни дубли из других групп не подтверждают исчезновение серверов.
+        if incomplete || (kept.isEmpty && added.isEmpty) {
+            return SubscriptionMergeResult(kept: kept, added: added, removed: [], missing: nil, selected: .none)
         }
 
         // Пропавшие — номер и название из ссылки.

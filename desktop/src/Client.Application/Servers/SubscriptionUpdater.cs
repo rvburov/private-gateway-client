@@ -236,13 +236,14 @@ public sealed partial class SubscriptionUpdater : IDisposable
                 return new UpdateResult(null, Block: UpdateBlock.Superseded);
             }
 
-            List<ServerDefinition> servers = [.. ImportParser.Parse(text).Lines.Where(l => l.Result.IsOk).Select(l => l.Result.Server!)];
+            var batch = ImportParser.Parse(text);
+            List<ServerDefinition> servers = [.. batch.Lines.Where(l => l.Result.IsOk).Select(l => l.Result.Server!)];
             if (servers.Count == 0)
             {
                 return Fail(subscriptionId, DownloadFailure.NoServers);
             }
 
-            var update = _store.TryApplyUpdate(subscriptionId, url, servers);
+            var update = _store.TryApplyUpdate(subscriptionId, url, servers, complete: batch.Failed == 0);
             if (update is null)
             {
                 return new UpdateResult(null, Block: UpdateBlock.Superseded);

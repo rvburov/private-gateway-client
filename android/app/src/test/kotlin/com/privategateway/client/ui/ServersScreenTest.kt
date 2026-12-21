@@ -44,6 +44,7 @@ import com.privategateway.client.core.servers.TransportKind
 import com.privategateway.client.core.servers.TransportSecurity
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.core.vpn.TunnelStatus
+import com.privategateway.client.data.LatencyCheck
 import com.privategateway.client.ui.servers.CardActions
 import com.privategateway.client.ui.servers.ServerCardScreen
 import com.privategateway.client.ui.servers.ServersActions
@@ -163,6 +164,28 @@ class ServersScreenTest {
         compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_latency_unreachable))
         ui = ui.copy(status = TunnelStatus())
         compose.onNodeWithTag("latency.tr", useUnmergedTree = true).assertTextEquals(text(R.string.servers_latency_unreachable))
+    }
+
+    @Test
+    fun `a successful manual measurement stays visible but loses confirmation after an error or restart`() {
+        val check = LatencyCheck(at = System.currentTimeMillis(), lastSuccessMs = 42)
+        var ui by mutableStateOf(MainUi(servers = listOf(nl), selectedId = nl.id, subscriptions = listOf(provider), latencyChecks = mapOf(nl.id to check)))
+        compose.setContent { PgTheme { ServersScreen(ui, ServerListQuery(), Harness().actions) } }
+        val ms = "42 ${text(R.string.unit_ms)}"
+        val stale = "$ms · ${text(R.string.latency_short_stale)}"
+        fun assertReading(hint: String) {
+            compose.onNodeWithTag("latency.nl", useUnmergedTree = true).assertTextEquals(ms)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf(hint)))
+        }
+        assertReading(ms)
+        ui = ui.copy(status = TunnelStatus(TunnelState.Error), latencyChecks = mapOf(nl.id to check.copy(stale = true)))
+        assertReading(stale)
+        ui = ui.copy(status = TunnelStatus(), latencyChecks = emptyMap())
+        assertReading(stale)
+        ui = ui.copy(latencyChecks = mapOf(nl.id to check.copy(at = check.at - 301_000)))
+        assertReading(stale)
+        ui = ui.copy(latencyChecks = mapOf(nl.id to check))
+        assertReading(ms)
     }
 
     @Test

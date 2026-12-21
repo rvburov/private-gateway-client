@@ -10,7 +10,10 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Process
 import com.privategateway.client.core.subscriptions.SubscriptionRequest
+import com.privategateway.client.core.vpn.StartCheck
 import com.privategateway.client.core.vpn.TunPlan
+import com.privategateway.client.core.vpn.TunnelProbe
+import com.privategateway.client.core.vpn.TunnelProbeResult
 import com.privategateway.client.core.vpn.VpnNetworkIdentity
 import com.privategateway.client.core.vpn.VpnNetworkSelection
 import com.privategateway.client.core.xray.SubscriptionProxy
@@ -19,6 +22,7 @@ import com.privategateway.client.core.subscriptions.DownloadFailure
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import java.net.InetAddress
+import java.net.Proxy
 import javax.net.SocketFactory
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -116,11 +120,16 @@ class OwnVpnNetwork @Inject constructor(@param:ApplicationContext private val co
 
     class Captured(val proxy: SubscriptionProxy, val sockets: SocketFactory, val valid: () -> Unit)
 
-    /**
-     * Наша сеть VPN этого запуска — для пробы до «Защищено» (`StartCheck`); ждать ее не дольше [timeoutMs]. null —
-     * Android ее еще не показал: проба идет сетью приложения по умолчанию, как раньше.
-     */
-    suspend fun await(timeoutMs: Long): Network? = withTimeoutOrNull(timeoutMs) { current.filterNotNull().first() }
+    /** Проба только на нашей карте этого запуска. Ответ из обычной сети телефона не подтверждает работу туннеля. */
+    suspend fun probe(target: String, timeoutMs: Int): TunnelProbeResult {
+        val expectedGeneration = synchronized(lock) { generation }
+        val network = withTimeoutOrNull(StartCheck.NETWORK_WAIT_MS) { current.filterNotNull().first() }
+            ?: return TunnelProbeResult("VpnNotReady")
+        fun active() = synchronized(lock) { generation == expectedGeneration && current.value == network }
+        if (!active()) return TunnelProbeResult("VpnChanged")
+        val result = TunnelProbe.probe(target, timeoutMs) { network.openConnection(it, Proxy.NO_PROXY) }
+        return if (active()) result else TunnelProbeResult("VpnChanged")
+    }
 
     /** Дождаться регистрации нашей карты. Ни чужая, ни прежняя неизвестная VPN запасным путем не становятся. */
     suspend fun capture(request: SubscriptionRequest): Captured {

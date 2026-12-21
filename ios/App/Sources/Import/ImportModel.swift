@@ -70,6 +70,20 @@ final class ImportModel: ObservableObject {
         preview?.batch?.lines.compactMap(\.result.server) ?? []
     }
 
+    /// При повторной вставке списка дублей с ошибками пропущенные строки могут быть рабочими серверами.
+    var incompleteUpdate: Bool {
+        guard existing != nil, let batch = preview?.batch else { return false }
+        let failed = batch.failed
+        return failed > 0 && batch.found - failed <= (count?.duplicates ?? 0)
+    }
+
+    /// У подписки могли измениться параметры и без новых серверов.
+    var canAdd: Bool {
+        guard let batch = preview?.batch, added == nil, !adding else { return false }
+        let valid = batch.found - batch.failed
+        return valid > 0 && !incompleteUpdate && (existing != nil || valid > (count?.duplicates ?? 0) || (count?.renewals ?? 0) > 0)
+    }
+
     /// «Ввести ссылку»: карточка выбрана, поле и «Проверить» раскрыты; предпросмотр другого источника уходит. Уже выбрана —
     /// ничего: введенное и проверенное остается.
     func chooseLink() {
@@ -228,7 +242,7 @@ final class ImportModel: ObservableObject {
     /// Добавить разобранное. Повторное нажатие, пока идет добавление, не считается: второе добавление нашло бы одни дубли и
     /// затерло итог первого. Не сохранилось (Связка ключей недоступна) — экран остается, кнопку можно нажать снова.
     func add() async {
-        guard let preview, let batch = preview.batch, added == nil, !adding else {
+        guard canAdd, let preview, let batch = preview.batch else {
             return
         }
 

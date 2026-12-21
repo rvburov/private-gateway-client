@@ -3,6 +3,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using PrivateGateway.Client.Application.Import;
 using PrivateGateway.Client.Application.Servers;
+using PrivateGateway.Client.Core;
 using PrivateGateway.Client.Core.Servers;
 using PrivateGateway.Client.UI.Services;
 using PrivateGateway.Client.UI.ViewModels;
@@ -18,6 +19,21 @@ public sealed class ImportPageTests : WindowHarness
 {
     private static readonly string Subscription =
         File.ReadAllText(Path.Combine(Repo.Root, "shared", "testdata", "subscriptions", "base64", "mixed.txt"));
+
+    [AvaloniaFact]
+    public async Task Clipboard_marks_do_not_change_the_address_or_its_query()
+    {
+        var (_, _, page) = OpenImport();
+        const string url = "https://sub.example.com/sub/fake%2Btoken?key=a+b%2Fc#tag";
+        ImportParser.TrimLinkEdges($" \uFEFF\u200B{url}\u200B \n").ShouldBe(url);
+        Downloads.Pending = new TaskCompletionSource<string>();
+        Clipboard.Text = $"\u200B{url}\uFEFF";
+        var pending = page.FromClipboardCommand.ExecuteAsync(null);
+        page.IsBusy.ShouldBeTrue();
+        Downloads.Pending.SetResult(Subscription);
+        await pending;
+        page.HasPreview.ShouldBeTrue();
+    }
 
     [AvaloniaFact]
     public async Task Editing_a_checked_link_invalidates_the_servers_that_would_be_added()
@@ -415,6 +431,48 @@ public sealed class ImportPageTests : WindowHarness
         shell.Toast.Text.ShouldBe("«sub.example.com» обновлена: новых 1, удалено 0");
         var servers = shell.CurrentPage.ShouldBeOfType<ServersPageViewModel>();
         servers.Groups.ShouldHaveSingleItem().Title.ShouldBe("sub.example.com · 3", "одна группа, а не две");
+    }
+
+    [AvaloniaFact]
+    public async Task Known_subscription_can_refresh_a_short_id_without_new_servers_but_not_from_a_broken_list()
+    {
+        var (window, shell, page) = OpenImport();
+        var url = new Uri("https://sub.example.com/sub/feed");
+        var folder = Path.Combine(Repo.Root, "shared", "testdata", "links");
+        var link = File.ReadAllText(Path.Combine(folder, "vless", "reality-vision.txt")).Trim();
+        var other = File.ReadAllText(Path.Combine(folder, "trojan", "ws.txt")).Trim();
+        Downloads.Responses[url] = link + "\n" + other;
+        Clipboard.Text = url.ToString();
+        await page.FromClipboardCommand.ExecuteAsync(null);
+        page.AddCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        var store = Service<IServerStore>();
+        var id = store.Servers.Single(s => s.Protocol == ProxyProtocol.Vless).Id;
+        shell.NavigateCommand.Execute(Pages.Add);
+        Dispatcher.UIThread.RunJobs();
+        page = shell.CurrentPage.ShouldBeOfType<ImportPageViewModel>();
+
+        var changed = link.Replace("sid=0123abcd", "sid=6789abcd", StringComparison.Ordinal);
+        Downloads.Responses[url] = changed + "\nnot-a-link";
+        await page.FromClipboardCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+        page.CanAdd.ShouldBeFalse();
+        Find<Button>(window, "AddButton").IsEffectivelyEnabled.ShouldBeFalse();
+        page.ExistingSubscriptionText.ShouldNotBeNull().ShouldContain("Предыдущий список сохранен");
+        store.Servers.Count.ShouldBe(2);
+        store.Definition(id)!.Security.RealityShortId.ShouldBe("0123abcd");
+
+        Downloads.Responses[url] = changed;
+        await page.FromClipboardCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+        page.NewText.ShouldBe("0");
+        page.Preview.ShouldNotBeNull().Renewals.ShouldBe(0);
+        page.AddText.ShouldBe("Обновить");
+        Find<Button>(window, "AddButton").IsEffectivelyEnabled.ShouldBeTrue();
+        page.AddCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        store.Servers.ShouldHaveSingleItem().Id.ShouldBe(id);
+        store.Definition(id)!.Security.RealityShortId.ShouldBe("6789abcd");
     }
 
     [AvaloniaFact]

@@ -1,5 +1,8 @@
 package com.privategateway.client.core.links
 
+/** Краевые метки буфера не относятся к ссылке. Путь, запрос, пароли и подпись внутри не переписываем. */
+internal fun String.trimLinkEdges() = trim { it.isWhitespace() || it == '\uFEFF' || it == '\u200B' }
+
 /** Строка разобранного текста: номер (с 1) и результат разбора. */
 data class ImportLine(val number: Int, val result: LinkResult)
 
@@ -40,7 +43,7 @@ object ImportParser {
 
         var format = FORMAT_LINKS
         if (!text.contains("://")) {
-            val decoded = LinkParser.decodeBase64(text)
+            val decoded = LinkParser.decodeBase64(text.trimLinkEdges())
             if (decoded != null && decoded.contains("://")) {
                 format = FORMAT_BASE64
                 text = decoded
@@ -49,7 +52,7 @@ object ImportParser {
 
         val lines = ArrayList<ImportLine>()
         for ((index, raw) in text.split('\n').withIndex()) {
-            val line = raw.trim()
+            val line = raw.trimLinkEdges()
             if (line.isEmpty() || line.startsWith('#') || line.startsWith("//")) {
                 continue
             }

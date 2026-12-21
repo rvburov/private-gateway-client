@@ -110,11 +110,11 @@ public actor SubscriptionUpdater {
         switch fetched {
         case let .failed(failure, status):
             return await failed(id, name, failure, status, scheduled)
-        case let .fetched(list, _):
+        case let .fetched(list, _, incomplete):
             // Выбор — на момент записи: пока шла загрузка, пользователь мог выбрать другой сервер.
             let current = try? await settings.load()
             let selected = current.map(\.selectedServerId) ?? app.selectedServerId
-            guard let update = try? await servers.applyUpdate(id, incoming: list, selectedId: selected) else {
+            guard let update = try? await servers.applyUpdate(id, incoming: list, selectedId: selected, incomplete: incomplete) else {
                 return UpdateReport(.unavailable)
             }
 

@@ -18,7 +18,7 @@ public enum SubscriptionAddress {
 
     /// Адрес подписки: http или https с сервером; иначе nil.
     public static func parse(_ text: String) -> URLComponents? {
-        guard let url = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+        guard let url = URLComponents(string: ImportParser.trimLinkEdges(text)),
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", let host = url.host, !host.isEmpty
         else {
             return nil
@@ -306,7 +306,7 @@ extension SubscriptionSource {
 /// Итог загрузки подписки для обновления: серверы и название либо почему не вышло. Адреса подписки здесь нет.
 public enum FetchResult: Equatable, Sendable {
     /// Загружено и разобрано: только строки, которые разобрались; список не пустой.
-    case fetched([ServerDefinition], title: String?)
+    case fetched([ServerDefinition], title: String?, incomplete: Bool)
 
     /// Не загрузилось или в ответе нет серверов — прошлый список остается.
     case failed(DownloadFailure, status: Int?)
@@ -331,8 +331,9 @@ public enum SubscriptionFetch {
             return .failed(.network, status: nil)
         }
 
-        let servers = ImportParser.parse(content.text).lines.compactMap(\.result.server)
-        return servers.isEmpty ? .failed(.noServers, status: nil) : .fetched(servers, title: content.title)
+        let batch = ImportParser.parse(content.text)
+        let servers = batch.lines.compactMap(\.result.server)
+        return servers.isEmpty ? .failed(.noServers, status: nil) : .fetched(servers, title: content.title, incomplete: batch.failed > 0)
     }
 
     /// Название новой подписки: из заголовка Profile-Title, без него — сервер подписки.

@@ -102,6 +102,22 @@ final class ImportFlowTests: XCTestCase {
         XCTAssertTrue(groups[0].canUpdate, "подписка по адресу обновляется")
     }
 
+    func testReimportOfPartialSubscriptionAddsValidServersWithoutRemovingOldOnes() async throws {
+        let url = try XCTUnwrap(SubscriptionAddress.parse("https://example.com/sub/0123456789abcdef"))
+        let first = ImportParser.parse(try [link("vmess/ws-tls"), link("trojan/ws")].joined(separator: "\n"))
+        try await ImportFlow.add(first, name: "Работа", url: url, servers: servers, settings: settings)
+        let ids = try await servers.servers().map(\.id)
+
+        let partial = ImportParser.parse(try [link("vless/reality-vision"), "broken"].joined(separator: "\n"))
+        let result = try await ImportFlow.add(partial, name: "", url: url, servers: servers, settings: settings)
+        XCTAssertEqual(result.added, 1)
+        XCTAssertEqual(result.removed, 0)
+        let after = try await servers.servers()
+        XCTAssertEqual(after.count, 3)
+        XCTAssertTrue(Set(ids).isSubset(of: Set(after.map(\.id))))
+        XCTAssertTrue(after.allSatisfy { $0.missingSince == nil })
+    }
+
     func testTheSameSubscriptionAddedAgainIsUpdatedAndSaysWhatWasRemoved() async throws {
         let url = try XCTUnwrap(SubscriptionAddress.parse("https://example.com/sub/0123456789abcdef"))
         let first = ImportParser.parse(try [link("vmess/ws-tls"), link("trojan/ws")].joined(separator: "\n"))

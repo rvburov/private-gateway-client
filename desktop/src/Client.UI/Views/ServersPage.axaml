@@ -202,39 +202,44 @@
             PointerPressed="OnDismissFilter" />
 
     <!-- Фильтр и сортировка: панель поверх вкладок и списка, под полем поиска -->
-    <Border x:Name="FilterPanel" Grid.Row="1" Grid.RowSpan="2" IsVisible="{Binding IsFilterOpen}"
-            VerticalAlignment="Top" Margin="20,52,20,0" Padding="14"
-            Background="{StaticResource PgBrush.Surface.Solid}" BorderBrush="{StaticResource PgBrush.Line.Border}"
-            BorderThickness="1" CornerRadius="{StaticResource PgRadius.Card}" BoxShadow="{StaticResource PgShadow.Popup}">
-      <StackPanel Spacing="12">
-        <!-- Без серверов протоколов нет — нет и заголовка над пустым местом -->
-        <TextBlock Classes="overline" Text="{l:L servers.filter.protocols, Upper=True}" IsVisible="{Binding HasProtocols}" />
-        <ItemsControl ItemsSource="{Binding Protocols}" IsVisible="{Binding HasProtocols}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <UniformGrid Columns="2" ColumnSpacing="8" RowSpacing="2" />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:ProtocolFilterViewModel">
-              <CheckBox Classes="check" IsChecked="{Binding IsOn}" Content="{Binding Name}" />
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <TextBlock Classes="overline" Text="{l:L servers.filter.sort, Upper=True}" />
-        <Border Classes="segments">
-          <UniformGrid Columns="2">
-            <RadioButton x:Name="SortLatency" Classes="segment" GroupName="serversSort" IsChecked="{Binding IsSortByLatency}"
-                         Content="{l:L servers.sort.latency}" />
-            <RadioButton x:Name="SortName" Classes="segment" GroupName="serversSort" IsChecked="{Binding IsSortByName}"
-                         Content="{l:L servers.sort.name}" />
-          </UniformGrid>
-        </Border>
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <Button Classes="secondary" Command="{Binding ResetFilterCommand}" Content="{l:L servers.filter.reset}" />
-          <Button Grid.Column="2" Classes="primary" Command="{Binding CloseFilterCommand}" Content="{l:L servers.filter.done}" />
-        </Grid>
-      </StackPanel>
-    </Border>
+    <DockPanel Grid.Row="1" Grid.RowSpan="2" Margin="20,52,20,0" IsVisible="{Binding IsFilterOpen}">
+      <!-- Даже при малой высоте окна кнопки доступны прокруткой выше выступа островка. -->
+      <Border DockPanel.Dock="Bottom" Height="{StaticResource PgLayout.ScrollBottomPadding}" IsHitTestVisible="False" />
+      <Border x:Name="FilterPanel" IsVisible="{Binding IsFilterOpen}" VerticalAlignment="Top" Padding="14"
+              Background="{StaticResource PgBrush.Surface.Solid}" BorderBrush="{StaticResource PgBrush.Line.Border}"
+              BorderThickness="1" CornerRadius="{StaticResource PgRadius.Card}" BoxShadow="{StaticResource PgShadow.Popup}">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+            <!-- Без серверов протоколов нет — нет и заголовка над пустым местом -->
+            <TextBlock Classes="overline" Text="{l:L servers.filter.protocols, Upper=True}" IsVisible="{Binding HasProtocols}" />
+            <ItemsControl ItemsSource="{Binding Protocols}" IsVisible="{Binding HasProtocols}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <UniformGrid Columns="2" ColumnSpacing="8" RowSpacing="2" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:ProtocolFilterViewModel">
+                  <CheckBox Classes="check" IsChecked="{Binding IsOn}" Content="{Binding Name}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Classes="overline" Text="{l:L servers.filter.sort, Upper=True}" />
+            <Border Classes="segments">
+              <UniformGrid Columns="2">
+                <RadioButton x:Name="SortLatency" Classes="segment" GroupName="serversSort" IsChecked="{Binding IsSortByLatency}"
+                             Content="{l:L servers.sort.latency}" />
+                <RadioButton x:Name="SortName" Classes="segment" GroupName="serversSort" IsChecked="{Binding IsSortByName}"
+                             Content="{l:L servers.sort.name}" />
+              </UniformGrid>
+            </Border>
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <Button Classes="secondary" Command="{Binding ResetFilterCommand}" Content="{l:L servers.filter.reset}" />
+              <Button Grid.Column="2" Classes="primary" Command="{Binding CloseFilterCommand}" Content="{l:L servers.filter.done}" />
+            </Grid>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </DockPanel>
   </Grid>
 </UserControl>

@@ -190,8 +190,8 @@ struct ImportView: View {
             }
 
             if let existing = model.existing {
-                // Та же подписка уже добавлена: «Добавить» обновит ее, а не создаст вторую группу (решение 528).
-                notice([texts.importSubscriptionExists(existing)], identifier: "import.existing")
+                let message = model.incompleteUpdate ? texts.importSubscriptionIncomplete(existing) : texts.importSubscriptionExists(existing)
+                notice([message], identifier: "import.existing")
             } else {
                 VStack(alignment: .leading, spacing: PgSpace.xs) {
                     Text(texts.importName).pgText(PgType.small.with(weight: PgType.bodyStrong.weight)).foregroundStyle(Color(PgColor.Text.secondary))
@@ -270,7 +270,7 @@ struct ImportView: View {
         let fresh = ImportLook.fresh(batch, count: model.count)
         let renewals = model.count?.renewals ?? 0
         return PgActionButton(
-            label: ImportLook.addLabel(fresh: fresh, renewals: renewals, texts), enabled: ImportLook.canAdd(fresh: fresh, renewals: renewals) && !model.adding,
+            label: ImportLook.addLabel(fresh: fresh, renewals: renewals, updating: model.existing != nil, texts), enabled: model.canAdd,
             identifier: "import.add", height: 54, style: PgType.title, radius: 16
         ) {
             Task { await model.add() }
@@ -471,7 +471,11 @@ enum ImportLook {
 
     /// Подпись «Добавить»: по числу новых; новых нет, но у сохраненных обновится защита (решение 484) — «Обновить защиту N
     /// серверов»; иначе — «Новых серверов нет».
-    static func addLabel(fresh: Int, renewals: Int, _ texts: PgTexts) -> String {
+    static func addLabel(fresh: Int, renewals: Int, updating: Bool = false, _ texts: PgTexts) -> String {
+        if updating {
+            return texts.subsUpdate
+        }
+
         let language = texts.language.rawValue
         if fresh > 0 {
             return texts.text(key: TextKeys.importAdd(fresh, language), [String(fresh)]) ?? ""
@@ -482,11 +486,6 @@ enum ImportLook {
         }
 
         return texts.importNothing
-    }
-
-    /// «Добавить» доступна, когда есть что добавить или чью защиту обновить.
-    static func canAdd(fresh: Int, renewals: Int) -> Bool {
-        fresh > 0 || renewals > 0
     }
 
     /// Итог «Добавить» подсказкой: подписка уже была — «обновлена: новых N, удалено M»; иначе — сколько добавлено, у скольких

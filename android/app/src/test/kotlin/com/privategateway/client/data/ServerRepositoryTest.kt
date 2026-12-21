@@ -209,9 +209,9 @@ class ServerRepositoryTest {
         // считает это заранее, добавление — в итоге.
         val pinned = assertNotNull(LinkParser.parse("trojan://pw-a@198.51.100.1:443?sni=example.com&pcs=a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90#Pinned").server)
         assertEquals(ImportCount(duplicates = 1, renewals = 1), repository.count(listOf(pinned)))
-        assertEquals(ImportCount(duplicates = 1, renewals = 0), repository.count(listOf(insecure)), "та же защита — обновлять нечего")
+        assertEquals(ImportCount(duplicates = 1, renewals = 0, duplicateName = "Мой сервер"), repository.count(listOf(insecure)), "та же защита — показываем имя из списка")
         assertEquals(AddResult(0, 1, renewed = 1), repository.add(listOf(pinned)))
-        assertEquals(ImportCount(duplicates = 1, renewals = 0), repository.count(listOf(pinned)), "защита уже взята")
+        assertEquals(ImportCount(duplicates = 1, renewals = 0, duplicateName = "Мой сервер"), repository.count(listOf(pinned)), "защита уже взята")
 
         val loaded = assertNotNull(repository.load(id))
         assertEquals(listOf("a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"), loaded.security.pinnedPeerCertSha256)

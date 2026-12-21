@@ -50,6 +50,7 @@ object SubscriptionMerge {
         elsewhere: Set<String>,
         selectedId: String?,
         unreadable: List<UnreadableServer> = emptyList(),
+        partial: Boolean = false,
     ): SubscriptionMergeResult {
         require(incoming.isNotEmpty()) { "Пустой список не заменяет подписку — прошлый остается" }
         val byKey = LinkedHashMap<String, StoredServer>()
@@ -72,7 +73,8 @@ object SubscriptionMerge {
             val stored = byKey[key]
             if (stored != null && keptIds.add(stored.id)) {
                 kept.add(stored.id to server)
-            } else {
+            } else if (key !in elsewhere) {
+                // Точное совпадение в другой группе важнее похожего выхода этой подписки.
                 unmatched.add(server)
             }
         }
@@ -82,9 +84,14 @@ object SubscriptionMerge {
             val stored = byExit[ServerKeys.exit(server)]
             if (stored != null && keptIds.add(stored.id)) {
                 kept.add(stored.id to server)
-            } else if (ServerKeys.key(server) !in elsewhere) {
+            } else {
                 added.add(server)
             }
+        }
+
+        // Неразобранные строки могут быть рабочими серверами. Одни дубли из других групп тоже не заменяют список.
+        if (partial || (kept.isEmpty() && added.isEmpty())) {
+            return SubscriptionMergeResult(kept, added, emptyList(), null, SelectedChange.None)
         }
 
         // Пропавшие — номер и название из ссылки.

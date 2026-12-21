@@ -50,7 +50,9 @@ public enum ImportFlow {
         let parsed = batch.lines.compactMap(\.result.server)
         // Та же подписка уже есть — обновить ее, как «Обновить»: новые — в нее, пропавшие из подписки — удалить (решение 528).
         if let url, let existing = try await servers.subscriptionFor(url) {
-            let update = try await servers.applyUpdate(existing, incoming: parsed, selectedId: try await settings.load().selectedServerId)
+            let update = try await servers.applyUpdate(
+                existing, incoming: parsed, selectedId: try await settings.load().selectedServerId, incomplete: batch.failed > 0
+            )
             return AddResult(added: update.added, duplicates: parsed.count - update.added, removed: update.removed)
         }
 

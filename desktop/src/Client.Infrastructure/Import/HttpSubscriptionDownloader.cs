@@ -91,6 +91,7 @@ public sealed class HttpSubscriptionDownloader(HttpClient http, TimeProvider tim
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.UserAgent.ParseAdd("PrivateGateway/0.1");
+        request.Headers.Accept.ParseAdd("*/*");
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)

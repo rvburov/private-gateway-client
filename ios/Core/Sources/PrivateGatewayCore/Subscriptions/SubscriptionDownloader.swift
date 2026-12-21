@@ -89,6 +89,7 @@ public struct SubscriptionDownloader: SubscriptionSource {
 
         var request = URLRequest(url: target)
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
         let transfer = Transfer(scheme: target.scheme?.lowercased(), maxBytes: maxBytes, protected: proxy != nil)
         let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
         defer { session.invalidateAndCancel() }

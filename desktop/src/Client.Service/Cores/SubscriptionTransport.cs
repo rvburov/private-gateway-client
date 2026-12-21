@@ -23,6 +23,7 @@ public static class SubscriptionTransport
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
             request.Headers.UserAgent.ParseAdd("PrivateGateway/0.1");
+            request.Headers.Accept.ParseAdd("*/*");
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stop.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {

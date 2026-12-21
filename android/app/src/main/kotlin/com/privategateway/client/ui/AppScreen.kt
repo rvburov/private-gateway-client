@@ -347,7 +347,6 @@ fun AppScreen(
                     }
 
                     Tab.Servers -> {
-                        val latencyChecks by viewModel.latencyChecks.collectAsStateWithLifecycle()
                         val latencyProgress by viewModel.latencyProgress.collectAsStateWithLifecycle()
                         ServersScreen(
                             ui,
@@ -363,7 +362,6 @@ fun AppScreen(
                                 sort = servers::sort,
                                 reset = servers::reset,
                             ),
-                            latencyChecks = latencyChecks,
                             latencyProgress = latencyProgress,
                         )
                         // Карточка — нижний лист поверх списка (доска 11); «Сервер удален» говорит модель после удаления.
@@ -384,7 +382,7 @@ fun AppScreen(
                                     share = viewModel::shareLink,
                                     copy = actions.copySecret,
                                     exit = viewModel::exit,
-                                    latencyCheck = { latencyChecks[it] },
+                                    latencyCheck = { ui.latencyChecks[it] },
                                 ),
                             )
                         }

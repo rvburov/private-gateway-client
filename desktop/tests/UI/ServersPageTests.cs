@@ -165,6 +165,30 @@ public sealed class ServersPageTests : WindowHarness
     }
 
     [AvaloniaFact]
+    public void Filter_buttons_scroll_clear_of_the_island_in_a_short_window()
+    {
+        var (window, _, _) = OpenServers();
+        window.Height = 440;
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Press(window, "FilterButton");
+        window.UpdateLayout();
+
+        var panel = Find<Border>(window, "FilterPanel");
+        var island = window.GetVisualDescendants().OfType<IslandNav>().Single();
+        var scroll = panel.Child.ShouldBeOfType<ScrollViewer>();
+        scroll.Extent.Height.ShouldBeGreaterThan(scroll.Viewport.Height);
+        scroll.ScrollToEnd();
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+
+        var done = panel.GetVisualDescendants().OfType<Button>().Single(b => b.Classes.Contains("primary"));
+        done.TranslatePoint(default, scroll)!.Value.Y.ShouldBeGreaterThanOrEqualTo(0d);
+        done.TranslatePoint(new Point(0, done.Bounds.Height), scroll)!.Value.Y.ShouldBeLessThanOrEqualTo(scroll.Bounds.Height);
+        panel.TranslatePoint(new Point(0, panel.Bounds.Height), island)!.Value.Y.ShouldBeLessThanOrEqualTo(0d);
+    }
+
+    [AvaloniaFact]
     public void Filter_closes_on_a_press_outside_it_and_when_leaving_the_page()
     {
         var (window, shell, page) = OpenServers();

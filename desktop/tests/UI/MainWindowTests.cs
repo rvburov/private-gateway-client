@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
@@ -278,6 +279,38 @@ public sealed class MainWindowTests : WindowHarness
         main.SelectedChip!.Id.ShouldBe("ks");
         Dispatcher.UIThread.RunJobs();
         Snapshot(window, "main-chip-info");
+    }
+
+    [AvaloniaTheory]
+    [InlineData("ru", 440)]
+    [InlineData("en", 760)]
+    public void Last_content_on_each_page_scrolls_above_the_island(string language, int height)
+    {
+        var (window, shell) = Open();
+        Loc.Instance.SetLanguage(language);
+        window.Height = height;
+        var island = window.GetVisualDescendants().OfType<IslandNav>().Single();
+        string[] pages = [
+            Pages.Home, Pages.Servers, Pages.Check, Pages.Settings, Pages.Protection, Pages.Core, Pages.Routing,
+            Pages.Profiles, Pages.Backup, Pages.About, Pages.Network, Pages.Probe, Pages.Connections, Pages.Compare,
+            Pages.Path, Pages.Layers, Pages.Events, Pages.Trouble, Pages.VpnPath, Pages.Problem,
+        ];
+        foreach (var page in pages)
+        {
+            shell.NavigateCommand.Execute(page);
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            island.IsEffectivelyVisible.ShouldBeTrue(page);
+            var scroll = window.GetVisualDescendants().OfType<ScrollViewer>().Single(v => v.Classes.Contains("page") && v.IsEffectivelyVisible);
+            scroll.ScrollToEnd();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+
+            var stack = scroll.Content.ShouldBeOfType<StackPanel>();
+            var last = stack.Children.Last(c => c.IsEffectivelyVisible && c is not Border { Child: null } && c.Bounds.Height > 0);
+            last.TranslatePoint(new Point(0, last.Bounds.Height), island)!.Value.Y.ShouldBeLessThanOrEqualTo(0d, page);
+            last.TranslatePoint(new Point(0, last.Bounds.Height), scroll)!.Value.Y.ShouldBeGreaterThan(0d, page);
+        }
     }
 
     [AvaloniaFact]

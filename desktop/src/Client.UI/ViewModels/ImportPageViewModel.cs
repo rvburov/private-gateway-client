@@ -120,19 +120,22 @@ public sealed partial class ImportPageViewModel : ObservableObject
     /// Эта подписка (тот же адрес) уже добавлена — ее название: «Добавить» обновит ее, а не создаст вторую группу (решение 528).
     /// </summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasExistingSubscription), nameof(ExistingSubscriptionText))]
+    [NotifyPropertyChangedFor(nameof(HasExistingSubscription), nameof(ExistingSubscriptionText), nameof(AddText), nameof(CanAdd))]
+    [NotifyCanExecuteChangedFor(nameof(AddCommand))]
     public partial string? ExistingSubscription { get; private set; }
 
     public bool HasExistingSubscription => ExistingSubscription is not null;
 
-    public string? ExistingSubscriptionText => ExistingSubscription is { } name ? Loc.Instance.Format("import.subscription.exists", name) : null;
+    public string? ExistingSubscriptionText => ExistingSubscription is { } name
+        ? Loc.Instance.Format(Preview is { New: 0, Failed: > 0 } ? "import.subscription.incomplete" : "import.subscription.exists", name)
+        : null;
 
     // ── Предпросмотр ─────────────────────────────────────────────────────────
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasPreview), nameof(HasSubscriptionVariants), nameof(FormatText), nameof(FoundText), nameof(NewText),
         nameof(DuplicatesText), nameof(FailedText), nameof(FailedLabel), nameof(ErrorLines), nameof(HasErrors),
-        nameof(AddText), nameof(CanAdd))]
+        nameof(AddText), nameof(CanAdd), nameof(ExistingSubscriptionText))]
     [NotifyCanExecuteChangedFor(nameof(AddCommand))]
     public partial ImportPreview? Preview { get; private set; }
 
@@ -188,12 +191,16 @@ public sealed partial class ImportPageViewModel : ObservableObject
     /// <summary>Новых нет, но у сохраненных обновится защита (решение 484) — кнопка так и называется.</summary>
     public string AddText => Preview switch
     {
+        not null when HasExistingSubscription => Loc.Instance["subs.update"],
         { New: > 0 } p => Loc.Instance.Plural("import.add", p.New),
         { Renewals: > 0 } p => Loc.Instance.Plural("import.renew", p.Renewals),
         _ => Loc.Instance["import.nothing"],
     };
 
-    public bool CanAdd => (Preview is { New: > 0 } or { Renewals: > 0 }) && _store.CanStoreSecrets && !IsBusy;
+    // У уже добавленной подписки могли поменяться параметры без новых серверов. Список дублей с ошибками
+    // не должен заменять прежний: пропущенные строки могли быть рабочими серверами.
+    public bool CanAdd => _store.CanStoreSecrets && !IsBusy && (Preview is { New: > 0 }
+        || (HasExistingSubscription ? Preview is { Found: > 0, Failed: 0 } : Preview is { Renewals: > 0 }));
 
     // ── Источники ────────────────────────────────────────────────────────────
 
@@ -358,7 +365,7 @@ public sealed partial class ImportPageViewModel : ObservableObject
 
     private void AddCore()
     {
-        if (Preview is not { } preview)
+        if (!CanAdd || Preview is not { } preview)
         {
             return;
         }
@@ -371,7 +378,7 @@ public sealed partial class ImportPageViewModel : ObservableObject
             SubscriptionUpdate update;
             try
             {
-                update = _store.ApplyUpdate(existing, preview.Servers);
+                update = _store.ApplyUpdate(existing, preview.Servers, complete: preview.Failed == 0);
             }
             catch (InvalidOperationException)
             {
@@ -413,6 +420,8 @@ public sealed partial class ImportPageViewModel : ObservableObject
         {
             try
             {
+                ExistingSubscription = _subscriptionUrl is { } url && _store.SubscriptionFor(url) is { } existing
+                    ? _store.Subscriptions.FirstOrDefault(s => s.Id == existing)?.Name : null;
                 Preview = preview with { Duplicates = _store.CountDuplicates(preview.Servers), Renewals = _store.CountRenewals(preview.Servers) };
             }
             catch (SecretStoreException)
@@ -456,7 +465,7 @@ public sealed partial class ImportPageViewModel : ObservableObject
             return;
         }
 
-        var trimmed = text.Trim();
+        var trimmed = ImportParser.TrimLinkEdges(text);
         if (!trimmed.Contains('\n', StringComparison.Ordinal)
             && Uri.TryCreate(trimmed, UriKind.Absolute, out var url)
             && url.Scheme is "https" or "http")

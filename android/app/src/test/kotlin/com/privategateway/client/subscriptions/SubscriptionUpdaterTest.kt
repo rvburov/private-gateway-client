@@ -149,6 +149,22 @@ class SubscriptionUpdaterTest {
     }
 
     @Test
+    fun `partial update adds a server but waits for a full list before pruning`() {
+        val (group, ids) = subscribe()
+        connect()
+        val text = listOf(catalog[0], catalog[3]).joinToString("\n") { LinkWriter.write(it) }
+        source.content = SubscriptionContent("$text\nbroken", "Провайдер")
+        assertEquals(UpdateOutcome.Updated(1, 0), wait { updater.update(group) })
+        val partial = wait { servers.servers.first() }
+        assertTrue(partial.map { it.id }.containsAll(ids))
+        assertNull(partial.single { it.id == ids[1] }.missingSince)
+
+        source.content = SubscriptionContent(text, "Провайдер")
+        assertEquals(UpdateOutcome.Updated(0, 1), wait { updater.update(group) })
+        assertNotNull(wait { servers.servers.first() }.single { it.id == ids[1] }.missingSince)
+    }
+
+    @Test
     fun `failure keeps the old list and remembers the reason with its code`() {
         val (group, ids) = subscribe()
         connect()

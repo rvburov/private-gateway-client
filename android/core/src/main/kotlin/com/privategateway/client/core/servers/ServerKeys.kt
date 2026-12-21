@@ -21,20 +21,18 @@ object ServerKeys {
         server.security.kind.name,
         server.security.sni.orEmpty(),
         server.security.realityPublicKey.orEmpty(),
+        if (server.transport.kind == TransportKind.Xhttp) server.transport.mode ?: "auto" else "",
     ).joinToString("|")
 
     /** Дубль при импорте и точное совпадение при обновлении подписки. */
-    fun key(server: ServerDefinition): String = endpoint(server) + "|" + credentials(server.credentials)
+    fun key(server: ServerDefinition): String = endpoint(server) + "|" + credentials(server)
 
-    /** Выход сервера: протокол, адрес, порт и данные доступа — без транспорта и защиты. */
+    /** Выход сервера: протокол, адрес, порт и данные доступа. Режим транспорта и защита могут измениться. */
     fun exit(server: ServerDefinition): String =
-        listOf(server.protocol.name, server.host.lowercase(Locale.ROOT), server.port.toString(), credentials(server.credentials)).joinToString("|")
+        listOf(server.protocol.name, server.host.lowercase(Locale.ROOT), server.port.toString(), credentials(server)).joinToString("|")
 
-    private fun credentials(credentials: ServerCredentials) = listOf(
-        credentials.uuid,
-        credentials.password,
-        credentials.obfsPassword,
-        credentials.privateKey,
-        credentials.presharedKey,
-    ).joinToString("|") { it.orEmpty() }
+    // В заголовках XHTTP могут быть токены. Сравниваем нормализованный extra только в секретной части ключа.
+    private fun credentials(server: ServerDefinition) = with(server.credentials) {
+        listOf(uuid, password, obfsPassword, privateKey, presharedKey, server.transport.extraJson).joinToString("|") { it.orEmpty() }
+    }
 }

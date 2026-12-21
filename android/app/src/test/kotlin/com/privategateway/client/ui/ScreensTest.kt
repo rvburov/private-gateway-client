@@ -449,6 +449,13 @@ class ScreensTest {
         compose.onNodeWithTag("speed.down", useUnmergedTree = true).assertTextEquals(String.format(locale, "%.1f", 18.94))
         compose.onNodeWithTag("speed.up", useUnmergedTree = true).assertTextEquals(String.format(locale, "%.1f", 4.0))
 
+        // При потере сети Android может еще сохранять Connected и последнее показание счетчиков.
+        ui = ui.copy(status = ui.status.copy(offline = true))
+        compose.onNodeWithTag("speed.ping", useUnmergedTree = true).assertTextEquals("—")
+        compose.onNodeWithTag("speed.down", useUnmergedTree = true).assertTextEquals("—")
+        compose.onNodeWithTag("speed.up", useUnmergedTree = true).assertTextEquals("—")
+        ui = ui.copy(status = ui.status.copy(offline = false))
+
         // «Пинг» ведет на «Проверку».
         compose.onNodeWithTag("speed.ping.open").performScrollTo().performClick()
         assertEquals(1, opened)
@@ -566,14 +573,32 @@ class ScreensTest {
     @Test
     fun `nothing new says so, renewals only offer to update protection`() {
         val link = Fixtures.testdata.resolve("links/vless/reality-vision.txt").readText().trim()
-        val harness = ImportHarness(ImportUi(batch = ImportParser.parse(link), duplicates = 1, source = ImportSource.Clipboard))
+        val harness = ImportHarness(ImportUi(batch = ImportParser.parse(link), duplicates = 1, duplicateName = "Мой сервер", source = ImportSource.Clipboard))
         showImport(harness)
         compose.onNodeWithTag("import.add").assertTextEquals(text(R.string.import_nothing)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.android_import_duplicate, "Мой сервер")).performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("import.name").assertDoesNotExist()
 
-        harness.state = harness.state.copy(renewals = 1)
+        harness.state = harness.state.copy(renewals = 1, duplicateName = null)
         val language = Texts.language(context.resources.configuration.locales)
         compose.onNodeWithTag("import.add").assertTextEquals(text(Texts.importRenew(1, language), "1")).assertIsEnabled()
+    }
+
+    @Test
+    fun `known subscription with no new servers can refresh only from a valid list`() {
+        val link = Fixtures.testdata.resolve("links/vless/reality-vision.txt").readText().trim()
+        val harness = ImportHarness(ImportUi(batch = ImportParser.parse(link), duplicates = 1, existing = "Провайдер"))
+        showImport(harness)
+        compose.onNodeWithTag("import.add").assertTextEquals(text(R.string.subs_update)).assertIsEnabled().performClick()
+        assertEquals(1, harness.added)
+        harness.state = harness.state.copy(adding = true)
+        compose.onNodeWithTag("import.add").assertIsNotEnabled()
+
+        harness.state = harness.state.copy(batch = ImportParser.parse("$link\nnot-a-link"), adding = false)
+        compose.onNodeWithTag("import.add").assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.import_subscription_incomplete, "Провайдер")).performScrollTo().assertIsDisplayed()
+        harness.state = harness.state.copy(batch = ImportParser.parse("not-a-link"), duplicates = 0)
+        compose.onNodeWithTag("import.add").assertIsNotEnabled()
     }
 
     @Test

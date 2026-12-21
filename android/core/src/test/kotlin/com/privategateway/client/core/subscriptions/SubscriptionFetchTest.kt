@@ -55,6 +55,7 @@ class SubscriptionFetchTest {
         val result = assertIs<FetchResult.Fetched>(SubscriptionFetch.fetch(url, source))
 
         assertEquals(listOf("A", "B"), result.servers.map { it.name })
+        assertTrue(result.partial, "обновление должно знать о пропущенной строке")
         assertEquals("Ноутбук", result.title)
         assertEquals(listOf(url), source.requested)
     }

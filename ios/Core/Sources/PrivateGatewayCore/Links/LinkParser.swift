@@ -69,7 +69,7 @@ public enum LinkParser {
     static let vmessCiphers: Set<String> = ["auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"]
 
     public static func parse(_ link: String?) -> LinkResult {
-        let text = Scalars(TextKit.trim(link ?? ""))
+        let text = Scalars(ImportParser.trimLinkEdges(link ?? ""))
         guard let schemeEnd = text.index(ofText: "://"), schemeEnd > 0 else {
             return fail(ImportErrors.badLink)
         }

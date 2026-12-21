@@ -230,6 +230,23 @@ final class ServersTests: XCTestCase {
     }
 
     @MainActor
+    func testSmallWindowReservesTheShieldAndGapBelowTheFilter() throws {
+        let home = HomeState(status: TunnelStatus(state: .off), servers: servers, selectedId: "a")
+        let view = ServersView(texts: texts, home: home, query: .constant(ServerListQuery()), filterOpen: true)
+        let field = CGRect(x: 16, y: 60, width: 288, height: 46)
+        let island = Island(texts: texts, tab: .servers, state: .off, hasServer: true, onTab: { _ in }, onPower: {})
+        let islandHeight = try XCTUnwrap(ImageRenderer(content: island.frame(width: 320)).uiImage).size.height
+        for height in [CGFloat(320), 440, 568] {
+            let panel = view.filterPanel(below: field, height: height).dynamicTypeSize(PgTextStyle.largestSize)
+            let renderer = ImageRenderer(content: panel)
+            renderer.proposedSize = ProposedViewSize(width: field.width, height: height)
+            let size = try XCTUnwrap(renderer.uiImage).size
+            XCTAssertGreaterThanOrEqual(size.height, CGFloat(PgLayout.touchTarget))
+            XCTAssertLessThanOrEqual(size.height + islandHeight + CGFloat(PgSpace.l), height + 1)
+        }
+    }
+
+    @MainActor
     func testListWithTheFilterOpenAndEveryCardPageDraw() throws {
         let link = "vless://11111111-2222-3333-4444-555555555555@203.0.113.24:443?security=tls#Example"
         for language in PgTexts.Language.allCases {

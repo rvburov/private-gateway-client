@@ -116,9 +116,8 @@ final class ProfilesTests: XCTestCase {
         XCTAssertEqual(model.count, ImportCount(duplicates: 1, renewals: 1))
         XCTAssertEqual(ImportLook.fresh(batch, count: model.count), 0)
         XCTAssertEqual(ImportLook.addLabel(fresh: 0, renewals: 1, texts), "Обновить защиту 1 сервера")
-        XCTAssertTrue(ImportLook.canAdd(fresh: 0, renewals: 1))
+        XCTAssertTrue(model.canAdd)
         XCTAssertEqual(ImportLook.addLabel(fresh: 0, renewals: 0, texts), texts.importNothing)
-        XCTAssertFalse(ImportLook.canAdd(fresh: 0, renewals: 0), "нечего добавить — кнопка недоступна")
 
         await model.add()
         XCTAssertEqual(results, [AddResult(added: 0, duplicates: 1, renewed: 1)])
@@ -167,6 +166,44 @@ final class ProfilesTests: XCTestCase {
         XCTAssertNil(model.preview?.batch)
         XCTAssertEqual(ImportLook.note(model, texts)?.identifier, "import.failed")
         XCTAssertEqual(ImportLook.note(model, texts)?.warning, true)
+    }
+
+    @MainActor
+    func testSubscriptionCanRefreshAShortIdWithoutNewServersButNotFromABrokenList() async throws {
+        let container = SharedContainer(directory: directory, vault: MemoryVault())
+        let source = SwitchSource()
+        let text = try link("vless/reality-vision")
+        source.text = try [text, link("trojan/ws")].joined(separator: "\n")
+        let model = ImportModel(container: container, source: source)
+        let address = "https://example.com/sub/feed"
+        await model.check(address)
+        await model.add()
+        let before = try await container.servers.servers()
+        let id = try XCTUnwrap(before.first { $0.protocol == .vless }?.id)
+        model.reset()
+
+        let changed = text.replacingOccurrences(of: "sid=0123abcd", with: "sid=6789abcd")
+        source.text = changed + "\nnot-a-link"
+        await model.check(address)
+        XCTAssertTrue(model.incompleteUpdate)
+        XCTAssertFalse(model.canAdd)
+        await model.add()
+        let unchanged = try await container.servers.servers()
+        XCTAssertEqual(unchanged, before)
+        let previous = try await container.servers.load(id)
+        XCTAssertEqual(previous?.security.realityShortId, "0123abcd")
+
+        source.text = changed
+        await model.check(address)
+        XCTAssertEqual(model.count, ImportCount(duplicates: 1, renewals: 0))
+        XCTAssertTrue(model.canAdd)
+        XCTAssertEqual(ImportLook.addLabel(fresh: 0, renewals: 0, updating: model.existing != nil, texts), texts.subsUpdate)
+        await model.add()
+        XCTAssertEqual(model.added, 0)
+        let after = try await container.servers.servers()
+        XCTAssertEqual(after.map(\.id), [id])
+        let refreshed = try await container.servers.load(id)
+        XCTAssertEqual(refreshed?.security.realityShortId, "6789abcd")
     }
 
     @MainActor
@@ -252,6 +289,7 @@ final class ProfilesTests: XCTestCase {
         _ = try await container.servers.add(model.parsed)
         await model.recount()
         XCTAssertEqual(model.count?.duplicates, 2, "добавили в другом месте — теперь это дубли")
+        XCTAssertFalse(model.canAdd, "нечего добавить — кнопка недоступна")
         let batch = try XCTUnwrap(model.preview?.batch)
         XCTAssertEqual(ImportLook.addLabel(fresh: ImportLook.fresh(batch, count: model.count), renewals: 0, texts), texts.importNothing)
     }

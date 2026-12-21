@@ -178,6 +178,7 @@ class IsolatedLatencyWorker @Inject constructor(
 
     override fun ping(request: String, dns: String): String? {
         val (call, epoch) = synchronized(requests) { serial.incrementAndGet() to cancellation.get() }
+        val unchanged = monitor.trackSession()
         val session = monitor.status.value
         val network = SystemNetworkDns(context).identity()
         val ready = CountDownLatch(1)
@@ -205,7 +206,7 @@ class IsolatedLatencyWorker @Inject constructor(
                 val socket = data.readParcelable<ParcelFileDescriptor>(ParcelFileDescriptor::class.java.classLoader) ?: return false
                 socket.use {
                     val current = monitor.status.value
-                    val same = current.state == session.state && current.serverId == session.serverId && current.since == session.since &&
+                    val same = unchanged() && current.state == session.state && current.serverId == session.serverId && current.since == session.since &&
                         current.offline == session.offline && SystemNetworkDns(context).identity() == network
                     if (!same) {
                         reply?.writeInt(0)
@@ -227,7 +228,7 @@ class IsolatedLatencyWorker @Inject constructor(
             while (isActive) {
                 delay(100)
                 val now = monitor.status.value
-                if (now.state != session.state || now.serverId != session.serverId || now.since != session.since || now.offline != session.offline || SystemNetworkDns(context).identity() != network) {
+                if (!unchanged() || now.state != session.state || now.serverId != session.serverId || now.since != session.since || now.offline != session.offline || SystemNetworkDns(context).identity() != network) {
                     cancelCall(call)
                     return@launch
                 }
