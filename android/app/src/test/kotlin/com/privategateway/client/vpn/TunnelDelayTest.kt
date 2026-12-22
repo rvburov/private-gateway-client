@@ -11,12 +11,36 @@ class TunnelDelayTest {
     @Test
     fun `only a complete successful HEAD counts and its content length does not consume the next reply`() {
         val pair = "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n".byteInputStream()
-        assertTrue(delayHeadSucceeded(pair))
-        assertTrue(delayHeadSucceeded(pair))
+        assertTrue(delayReplySucceeded(pair, get = false))
+        assertTrue(delayReplySucceeded(pair, get = false))
         for (status in listOf("HTTP/1.1 103 Hints", "HTTP/1.1 302 Found", "HTTP/1.1 503 Error", "broken 204", "HTTP/1.1 2000")) {
-            assertFalse(delayHeadSucceeded("$status\r\n\r\n".byteInputStream()), status)
+            assertFalse(delayReplySucceeded("$status\r\n\r\n".byteInputStream(), get = false), status)
         }
-        assertFalse(delayHeadSucceeded("HTTP/1.1 200 OK\r\n".byteInputStream()))
+        assertFalse(delayReplySucceeded("HTTP/1.1 200 OK\r\n".byteInputStream(), get = false))
+    }
+
+    @Test
+    fun `trace GET drains one bounded reply before the warmed request`() {
+        for (part in listOf(
+            "Content-Length: 4\r\n\r\nabcd",
+            "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2;extension=x\r\ncd\r\n0\r\nX-Trace: done\r\n\r\n",
+        )) {
+            val stream = "HTTP/1.1 200 OK\r\n${part}HTTP/1.1 204 No Content\r\n\r\n".byteInputStream()
+            assertTrue(delayReplySucceeded(stream, get = true))
+            assertTrue(delayReplySucceeded(stream, get = true))
+        }
+    }
+
+    @Test
+    fun `GET rejects redirects truncation oversized bodies and ambiguous framing`() {
+        for (part in listOf(
+            "302 Found\r\nContent-Length: 0\r\n\r\n",
+            "200 OK\r\nContent-Length: 4\r\n\r\nabc",
+            "200 OK\r\nContent-Length: 4097\r\n\r\n" + "x".repeat(4097),
+            "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n",
+            "200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n",
+            "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1001\r\n" + "x".repeat(4097) + "\r\n0\r\n\r\n",
+        )) assertFalse(delayReplySucceeded("HTTP/1.1 $part".byteInputStream(), get = true))
     }
 
     @Test

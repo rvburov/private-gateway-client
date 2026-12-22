@@ -8,6 +8,7 @@ import com.privategateway.client.core.servers.ProxyProtocol
 import com.privategateway.client.core.servers.ServerDefinition
 import com.privategateway.client.core.servers.TransportKind
 import com.privategateway.client.core.vpn.TunnelHealth
+import com.privategateway.client.core.vpn.TunnelProbe
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.data.ServerRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -101,6 +102,7 @@ class DeviceTunnelDelay @Inject constructor(
     /** Запрос к проверочному адресу через туннель: [warm] — по одному соединению, иначе каждый раз по новому. */
     private fun through(target: URI, network: OwnVpnNetwork.DelayNetwork, warm: Boolean, current: () -> Boolean): Int? {
         val host = target.host ?: return null
+        val method = TunnelProbe.method(target.toString())
         val path = target.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
         val address = try {
             network.resolve(host)
@@ -113,14 +115,14 @@ class DeviceTunnelDelay @Inject constructor(
             if (!current()) return null
             if (warm) {
                 open(network, address, host).use { socket ->
-                    if (!exchange(socket, host, path)) {
+                    if (!exchange(socket, host, path, method)) {
                         return null
                     }
 
                     repeat(SAMPLES) {
                         if (!current()) return null
                         val started = System.nanoTime()
-                        if (!exchange(socket, host, path)) return null
+                        if (!exchange(socket, host, path, method)) return null
                         samples += millis(started)
                     }
                 }
@@ -130,7 +132,7 @@ class DeviceTunnelDelay @Inject constructor(
                     try {
                         val started = System.nanoTime()
                         open(network, address, host).use { socket ->
-                            if (exchange(socket, host, path)) {
+                            if (exchange(socket, host, path, method)) {
                                 samples += millis(started)
                             }
                         }
@@ -168,13 +170,13 @@ class DeviceTunnelDelay @Inject constructor(
         }
     }
 
-    /** Как в прогретой пробе списка, только HEAD. Не получаем тело, не следуем перенаправлениям. */
-    private fun exchange(socket: SSLSocket, host: String, path: String): Boolean {
-        val request = "HEAD $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: PrivateGateway\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+    /** Запрашиваем ту же цель тем же методом, что и при запуске VPN. Перенаправления запрещены. */
+    private fun exchange(socket: SSLSocket, host: String, path: String, method: String): Boolean {
+        val request = "$method $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: PrivateGateway\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
         val output = socket.getOutputStream()
         output.write(request.toByteArray(Charsets.US_ASCII))
         output.flush()
-        return delayHeadSucceeded(socket.getInputStream())
+        return delayReplySucceeded(socket.getInputStream(), method == "GET")
     }
 
     private fun millis(started: Long): Int = ((System.nanoTime() - started) / 1_000_000.0).roundToInt().coerceAtLeast(1)
@@ -187,18 +189,64 @@ class DeviceTunnelDelay @Inject constructor(
     }
 }
 
-/** У HEAD Content-Length описывает ответ на GET. Дочитывать столько байтов нельзя: это уже следующая проба. */
-internal fun delayHeadSucceeded(input: InputStream): Boolean {
-    val head = StringBuilder()
-    while (head.length < 16 * 1024) {
-        val next = input.read()
-        if (next < 0) return false
-        head.append(next.toChar())
-        if (head.endsWith("\r\n\r\n")) {
-            return head.toString().substringBefore("\r\n").matches(Regex("""HTTP/1\.[01] 2[0-9]{2}(?: .*)?"""))
+/** У HEAD нет тела. Для GET нужно дочитать ровно один ответ перед повторным запросом в том же сокете. */
+internal fun delayReplySucceeded(input: InputStream, get: Boolean): Boolean {
+    var headerBudget = 16 * 1024
+    fun line(): String? {
+        val text = StringBuilder()
+        while (headerBudget-- > 0) {
+            val next = input.read()
+            if (next < 0) return null
+            if (next == 13) return if (headerBudget-- > 0 && input.read() == 10) text.toString() else null
+            if (next == 10) return null
+            text.append(next.toChar())
+        }
+        return null
+    }
+
+    val status = line() ?: return false
+    if (!status.matches(Regex("""HTTP/1\.[01] 2[0-9]{2}(?: .*)?"""))) return false
+    var length: Int? = null
+    var chunked = false
+    while (true) {
+        val header = line() ?: return false
+        if (header.isEmpty()) break
+        if (!get) continue
+        val value = header.substringAfter(':', "").trim()
+        when (header.substringBefore(':').lowercase()) {
+            "content-length" -> {
+                if (length != null || chunked || !value.all { it in '0'..'9' }) return false
+                length = value.toIntOrNull() ?: return false
+            }
+            "transfer-encoding" -> {
+                if (length != null || chunked || !value.equals("chunked", ignoreCase = true)) return false
+                chunked = true
+            }
         }
     }
-    return false
+    if (!get || status.substring(9, 12) == "204") return true
+
+    // Ответ trace содержит сетевые данные. Ничего не сохраняем и не выводим в журнал.
+    var left = 4096
+    fun discard(count: Int): Boolean {
+        if (count !in 0..left) return false
+        left -= count
+        repeat(count) { if (input.read() < 0) return false }
+        return true
+    }
+    if (!chunked) return discard(length ?: return false)
+    while (true) {
+        val size = line()?.substringBefore(';') ?: return false
+        if (!size.matches(Regex("[0-9a-fA-F]+"))) return false
+        val count = size.toIntOrNull(16) ?: return false
+        if (count == 0) {
+            while (true) {
+                val trailer = line() ?: return false
+                if (trailer.isEmpty()) return true
+            }
+        }
+        if (!discard(count) || line() != "") return false
+    }
 }
 
 /** Смена карты или попытки между сериями исключает весь результат, включая уже полученные числа. */

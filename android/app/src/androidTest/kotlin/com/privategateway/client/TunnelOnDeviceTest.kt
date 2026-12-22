@@ -480,7 +480,8 @@ class TunnelOnDeviceTest {
     /** Сервер проверки выбран, защита включена и дошла до «Защищено». */
     private suspend fun connect() {
         val status = startTunnel()
-        assertEquals(TunnelState.Connected, status.state, "туннель не поднялся: ${status.error}")
+        val probes = app.journal().entries.value.map { it.message }.filter { it.startsWith("start probe  try=") }.takeLast(4)
+        assertEquals(TunnelState.Connected, status.state, "туннель не поднялся: ${status.error} $probes")
     }
 
     private suspend fun startTunnel(): TunnelStatus {

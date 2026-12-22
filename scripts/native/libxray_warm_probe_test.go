@@ -114,3 +114,104 @@ func TestPrivateGatewayWarmProbeDoesNotFollowRedirects(t *testing.T) {
 		t.Fatal("redirect was followed")
 	}
 }
+
+// Имя и метод выбирает настоящий код проверки, все соединения остаются на локальном TLS-сервере.
+func privateGatewayTraceClient(t *testing.T, handler http.HandlerFunc) *http.Client {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	client := server.Client()
+	transport := client.Transport.(*http.Transport)
+	transport.TLSClientConfig.ServerName = "127.0.0.1"
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	return client
+}
+
+func TestPrivateGatewayTraceUsesGetOnlyForExactTargetAndDrainsBothBodies(t *testing.T) {
+	for _, suffix := range []string{"", "?mode=other", "/other"} {
+		t.Run("trace"+suffix, func(t *testing.T) {
+			var requests atomic.Int32
+			client := privateGatewayTraceClient(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if suffix != "" {
+					if r.Method != http.MethodHead {
+						t.Errorf("unexpected GET outside the exact target")
+					}
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if r.Method != http.MethodGet {
+					http.Redirect(w, r, "/redirect", http.StatusFound)
+					return
+				}
+				w.(http.Flusher).Flush() // Длина заранее неизвестна.
+				_, _ = w.Write([]byte(strings.Repeat("a", privateGatewayTraceLimit)))
+			})
+			if _, err := privateGatewayWarmProbe(client, privateGatewayTraceURL+suffix, 2*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if requests.Load() != 2 {
+				t.Fatalf("requests = %d, want both phases", requests.Load())
+			}
+		})
+	}
+}
+
+func TestPrivateGatewayTraceRejectsFailedResponsesInEitherPhase(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+		fail http.HandlerFunc
+	}{
+		{"oversize", "too large", func(w http.ResponseWriter, _ *http.Request) {
+			w.(http.Flusher).Flush()
+			_, _ = w.Write([]byte(strings.Repeat("b", privateGatewayTraceLimit+1)))
+		}},
+		{"truncated", "incomplete", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1234")
+			_, _ = w.Write([]byte("private data"))
+		}},
+		{"redirect", "302", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/other", http.StatusFound)
+		}},
+		{"unavailable", "503", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}},
+	} {
+		for _, failAt := range []int32{1, 2} {
+			t.Run(tc.name+string(rune('0'+failAt)), func(t *testing.T) {
+				var requests atomic.Int32
+				client := privateGatewayTraceClient(t, func(w http.ResponseWriter, r *http.Request) {
+					if requests.Add(1) == failAt {
+						tc.fail(w, r)
+						return
+					}
+					_, _ = w.Write([]byte("ok"))
+				})
+				_, err := privateGatewayWarmProbe(client, privateGatewayTraceURL, 2*time.Second)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private data") {
+					t.Fatalf("error = %v, want sanitized %s failure", err, tc.name)
+				}
+				if requests.Load() != failAt {
+					t.Fatalf("requests = %d, want %d", requests.Load(), failAt)
+				}
+			})
+		}
+	}
+}
+
+func TestPrivateGatewayTraceDeadlineIncludesBody(t *testing.T) {
+	client := privateGatewayTraceClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	})
+	_, err := privateGatewayWarmProbe(client, privateGatewayTraceURL, 350*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want deadline while reading the body", err)
+	}
+}

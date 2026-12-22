@@ -25,7 +25,10 @@ public static class LatencyProbe
     /// <summary>Проверочный адрес по умолчанию: пустой ответ 204, без cookies и без Google.</summary>
     public static readonly Uri DefaultTarget = new("https://cp.cloudflare.com/generate_204");
 
-    /// <summary>Проверочный адрес внешнего IP: Cloudflare по адресу (имя не нужно разрешать), ответ — строки «ключ=значение».</summary>
+    /// <summary>
+    /// Проверочный адрес внешнего IP без разрешения имени. Используем GET: на HEAD этот адрес
+    /// может перенаправить к домену. При проверке доступности достаточно заголовков ответа.
+    /// </summary>
     public static readonly Uri DefaultTrace = new("https://1.1.1.1/cdn-cgi/trace");
 
     /// <summary>Тот же проверочный адрес по IPv6: ответил через сервер — сервер открывает IPv6.</summary>

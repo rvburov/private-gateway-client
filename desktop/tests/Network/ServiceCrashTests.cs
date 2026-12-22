@@ -8,9 +8,9 @@ public sealed class ServiceCrashTests
     [Fact]
     public void Crash_keeps_the_service_frame_and_exception_types_without_private_details_even_on_disk()
     {
-        // Исключение проходит через реальный метод службы и кадр теста из другой сборки.
-        var origin = new ServiceJournal(TimeProvider.System);
-        origin.Added += (_, _) => throw new IOException(@"inner-detail C:\Users\Demo\AppData\client.exe 192.0.2.12");
+        // Часы вызываются внутри lock в Add. Последний вызов обработчика Added на ARM64 может
+        // стать хвостовым, тогда кадра самой службы в стеке исключения уже нет.
+        var origin = new ServiceJournal(new FailingClock());
         var inner = Should.Throw<IOException>(() => origin.Add(JournalLevel.Info, "test", "event"));
         var failure = new InvalidOperationException("outer-detail https://example.org/sub/fake-profile", inner);
         failure.Data["data"] = "data-detail";
@@ -33,7 +33,7 @@ public sealed class ServiceCrashTests
             using var reader = new StreamReader(new FileStream(file.Current, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
             var raw = reader.ReadToEnd();
             foreach (var excluded in new[] { "outer-detail", "inner-detail", "data-detail", "example.org", "fake-profile",
-                "192.0.2.12", "AppData", nameof(ServiceCrashTests), ".cs:" })
+                "192.0.2.12", "AppData", nameof(ServiceCrashTests), nameof(FailingClock), ".cs:" })
             {
                 raw.ShouldNotContain(excluded);
             }
@@ -42,6 +42,11 @@ public sealed class ServiceCrashTests
         {
             folder.Delete(recursive: true);
         }
+    }
+
+    private sealed class FailingClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => throw new IOException(@"inner-detail C:\Users\Demo\AppData\client.exe 192.0.2.12");
     }
 
     [Fact]

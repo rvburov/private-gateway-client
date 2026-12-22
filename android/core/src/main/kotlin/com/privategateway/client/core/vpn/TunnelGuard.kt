@@ -245,10 +245,13 @@ data class StartProbe(val attempt: Int, val failure: String?, val ms: Long) {
 }
 
 /**
- * Проба связи через туннель — запрос HEAD к проверочному адресу из процесса приложения (приложение из своего VPN не
+ * Проба связи через туннель — запрос к проверочному адресу из процесса приложения (приложение из своего VPN не
  * исключено), как `ReachesAsync` десктопа: только успешный ответ HTTP без перехода — связь есть; нет ответа за [timeoutMs] — нет.
  */
 object TunnelProbe {
+    // Штатный trace на HEAD перенаправляет к имени. При проверке по IP переход недопустим.
+    fun method(url: String): String = if (url == StartCheck.TARGET) "GET" else "HEAD"
+
     /** Есть ли ответ. Блокирует поток — вызывать не из главного. */
     fun answers(url: String = PingBatch.TARGET, timeoutMs: Int = ReconnectTiming().probeTimeoutMs.toInt()): Boolean =
         check(url, timeoutMs).answered
@@ -267,7 +270,7 @@ object TunnelProbe {
         val connection = open(URI(url).toURL()) as HttpURLConnection
         try {
             opened(connection)
-            connection.requestMethod = "HEAD"
+            connection.requestMethod = method(url)
             connection.connectTimeout = timeoutMs
             connection.readTimeout = timeoutMs
             connection.instanceFollowRedirects = false

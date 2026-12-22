@@ -254,6 +254,32 @@ class TunnelGuardTest {
     }
 
     @Test
+    fun `only the fixed IP trace uses GET and a redirect is never followed`() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/trace") {
+            if (it.requestMethod == "GET") {
+                it.sendResponseHeaders(200, -1)
+            } else {
+                it.responseHeaders.add("Location", "/ok")
+                it.sendResponseHeaders(302, -1)
+            }
+            it.close()
+        }
+        server.createContext("/ok") { it.sendResponseHeaders(204, -1); it.close() }
+        server.start()
+        try {
+            fun check(target: String) = TunnelProbe.check(target, 2_000, open = {
+                java.net.URI("http://127.0.0.1:${server.address.port}/trace").toURL().openConnection()
+            })
+            assertTrue(check(StartCheck.TARGET).answered)
+            assertEquals("Http302", check(StartCheck.TARGET + "?other").failure)
+            assertEquals("Http302", check("https://cp.cloudflare.com/generate_204").failure)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun `probe requires success without redirects and rejects silence or refusal`() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/204") { it.sendResponseHeaders(204, -1); it.close() }
