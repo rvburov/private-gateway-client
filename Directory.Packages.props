@@ -32,6 +32,7 @@
     <PackageVersion Include="Serilog" Version="4.4.0" />
     <PackageVersion Include="Serilog.Sinks.File" Version="7.0.0" />
     <PackageVersion Include="Serilog.Extensions.Logging" Version="10.0.0" />
+    <!-- Для импорта YAML нужна версия с исправлением GHSA-r5w3-c3gf-w53h (начиная с 18.1.2). -->
     <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="ZXing.Net" Version="0.16.11" />
   </ItemGroup>

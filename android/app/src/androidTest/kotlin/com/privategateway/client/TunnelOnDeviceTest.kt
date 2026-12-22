@@ -16,6 +16,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.privategateway.client.core.links.LinkParser
 import com.privategateway.client.core.vpn.TunnelErrors
 import com.privategateway.client.core.vpn.TunnelState
+import com.privategateway.client.core.vpn.TunnelStatus
+import com.privategateway.client.core.settings.RoutingMode
+import com.privategateway.client.core.settings.RoutingSettings
+import com.privategateway.client.core.settings.RuleAction
+import com.privategateway.client.core.settings.SiteRule
 import com.privategateway.client.core.settings.TunnelSettings
 import com.privategateway.client.core.settings.DnsChoice
 import com.privategateway.client.core.text.SecretMasker
@@ -181,12 +186,28 @@ class TunnelOnDeviceTest {
         assertEquals("pg-tunnel-ok", fetch().trim())
     }
 
+    // На стенде этот DNS намеренно не отвечает. Сам сервер VLESS доступен по IP.
+    private val unavailableDns = TunnelSettings(dns = DnsChoice.Custom, customDns = "192.168.254.253", allowLan = true)
+
+    @Test
+    fun a_reachable_server_with_broken_dns_does_not_confirm_an_ordinary_tunnel() = networkTest {
+        prepare()
+        app.settings().setTunnel(unavailableDns)
+        val status = startTunnel()
+        assertEquals(TunnelState.Error, status.state, "ответ по IP скрыл отказ DNS")
+        assertEquals(TunnelErrors.SERVER_NOT_RESPONDING, status.error)
+        disconnectAndWait(offOnly = true)
+    }
+
     @Test
     fun protected_subscriptions_use_authenticated_http_and_https_even_with_lan_and_private_dns() = networkTest {
         prepare()
-        app.settings().setTunnel(TunnelSettings(dns = DnsChoice.Custom, customDns = "192.168.254.253", allowLan = true))
+        // Прямая подсеть ограничивает проверку связи адресом по IP. Теперь можно проверить
+        // само обновление подписок при недоступном DNS и явном прямом правиле для адреса подписки.
+        val split = RoutingSettings(RoutingMode.Split, rules = listOf(SiteRule("192.168.254.0/24", RuleAction.Direct)))
+        app.settings().setTunnel(unavailableDns.copy(routing = split))
         connect()
-        // Сервер стенда перенаправляет порт18081 на свой HTTP. Прямой LAN-путь до этого адреса не отвечает.
+        // Сервер стенда перенаправляет порт 18081 на свой HTTP. Прямой LAN-путь до этого адреса не отвечает.
         val http = app.subscriptionTransport().download(URI("http://192.168.254.254:18081/"), onlyViaVpn = true)
         assertEquals("pg-tunnel-ok", http.text.trim())
         // Настоящий TLS через authenticated CONNECT: локальный DNS не должен искать имя Cloudflare.
@@ -458,16 +479,20 @@ class TunnelOnDeviceTest {
 
     /** Сервер проверки выбран, защита включена и дошла до «Защищено». */
     private suspend fun connect() {
+        val status = startTunnel()
+        assertEquals(TunnelState.Connected, status.state, "туннель не поднялся: ${status.error}")
+    }
+
+    private suspend fun startTunnel(): TunnelStatus {
         val server = assertNotNull(LinkParser.parse(LINK).server, "ссылка проверки не разобралась")
         app.servers().add(listOf(server))
         val id = app.servers().servers.first().first { it.port == PORT }.id
         app.settings().select(id)
 
         GatewayVpnService.connect(context)
-        val status = withTimeout(30_000) {
+        return withTimeout(30_000) {
             app.monitor().status.first { it.state == TunnelState.Connected || it.state == TunnelState.Error }
         }
-        assertEquals(TunnelState.Connected, status.state, "туннель не поднялся: ${status.error}")
     }
 
     /** Страница проверочного адреса пришла через туннель за [timeoutMs] — пробы раз в 2 с. */
