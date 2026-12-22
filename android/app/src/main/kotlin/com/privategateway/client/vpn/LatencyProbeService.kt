@@ -34,6 +34,9 @@ fun interface LatencyWorker {
 
     /** Отменить только свой отдельный процесс замера; основное ядро не затрагивается. */
     fun cancel() = Unit
+
+    /** Процесс с общим контроллером заранее выделяет отдельный номер для запроса и его отмены. */
+    fun reserve(networkId: String): LatencyWorker? = null
 }
 
 /**
@@ -90,8 +93,9 @@ class LatencyProbeService : Service() {
                 } catch (_: Exception) {
                     reply?.writeString(null)
                 } finally {
-                    LibXray.resetDNS()
-                    if (nonce == call && protector == callback) {
+                    try {
+                        LibXray.resetDNS()
+                    } finally {
                         protector = null
                         nonce = 0
                     }
@@ -110,6 +114,7 @@ class LatencyProbeService : Service() {
         const val PROTECT = IBinder.FIRST_CALL_TRANSACTION + 1
         const val CANCEL = IBinder.FIRST_CALL_TRANSACTION + 2
         const val MAX_REQUEST = 256 * 1024
+        const val BIND_TIMEOUT_MS = 5_000L
 
         // Go хранит контроллеры до конца процесса, а bound-служба создается заново между порциями.
         // Контроллер и его текущий callback поэтому общие для всех экземпляров этой службы.
@@ -165,22 +170,31 @@ class IsolatedLatencyWorker @Inject constructor(
             active.get()?.takeIf { it.nonce == expected }
         } ?: return
         val input = Parcel.obtain()
-        val output = Parcel.obtain()
         try {
             input.writeInterfaceToken(LatencyProbeService.DESCRIPTOR)
             input.writeLong(current.nonce)
-            runCatching { current.binder.transact(LatencyProbeService.CANCEL, input, output, 0) }
+            runCatching { current.binder.transact(LatencyProbeService.CANCEL, input, null, IBinder.FLAG_ONEWAY) }
         } finally {
             input.recycle()
-            output.recycle()
         }
     }
 
-    override fun ping(request: String, dns: String): String? {
+    override fun ping(request: String, dns: String): String? = reserve(SystemNetworkDns(context).identity()).ping(request, dns)
+
+    override fun reserve(networkId: String): LatencyWorker {
         val (call, epoch) = synchronized(requests) { serial.incrementAndGet() to cancellation.get() }
         val unchanged = monitor.trackSession()
-        val session = monitor.status.value
-        val network = SystemNetworkDns(context).identity()
+        return object : LatencyWorker {
+            override fun ping(request: String, dns: String): String? = execute(request, dns, networkId, call, epoch, unchanged)
+            override fun cancel() = cancelCall(call)
+        }
+    }
+
+    private fun execute(request: String, dns: String, network: String, call: Long, epoch: Long, unchanged: () -> Boolean): String? {
+        val physical = SystemNetworkDns(context)
+        fun cancelled() = serial.get() != call || cancellation.get() != epoch
+        fun current() = !cancelled() && unchanged() && physical.identity() == network
+        if (!current()) throw CancellationException("latency request cancelled")
         val ready = CountDownLatch(1)
         val remote = AtomicReference<IBinder?>(null)
         val connection = object : ServiceConnection {
@@ -205,18 +219,16 @@ class IsolatedLatencyWorker @Inject constructor(
                 data.enforceInterface(LatencyProbeService.DESCRIPTOR)
                 val socket = data.readParcelable<ParcelFileDescriptor>(ParcelFileDescriptor::class.java.classLoader) ?: return false
                 socket.use {
-                    val current = monitor.status.value
-                    val same = unchanged() && current.state == session.state && current.serverId == session.serverId && current.since == session.since &&
-                        current.offline == session.offline && SystemNetworkDns(context).identity() == network
-                    if (!same) {
+                    if (active.get()?.nonce != call || !current()) {
                         reply?.writeInt(0)
                         return true
                     }
                     // Подключение уже могло начаться: сначала действующий protect, затем разрешение лишь для Off/Error.
                     val protected = engine.protectSocket(it.fd)
                     val state = monitor.status.value.state
-                    val allowed = protected || (state in listOf(TunnelState.Off, TunnelState.Error) && !monitor.blocked.value)
-                    val boundToPhysical = allowed && SystemNetworkDns(context).bind(it.fileDescriptor)
+                    val allowed = if (state == TunnelState.Connected) protected
+                        else state in listOf(TunnelState.Off, TunnelState.Error) && !monitor.blocked.value
+                    val boundToPhysical = allowed && current() && physical.bind(it.fileDescriptor, network) && current()
                     reply?.writeInt(if (boundToPhysical) 1 else 0)
                 }
                 return true
@@ -227,18 +239,19 @@ class IsolatedLatencyWorker @Inject constructor(
         val watch = scope.launch {
             while (isActive) {
                 delay(100)
-                val now = monitor.status.value
-                if (!unchanged() || now.state != session.state || now.serverId != session.serverId || now.since != session.since || now.offline != session.offline || SystemNetworkDns(context).identity() != network) {
+                if (!current()) {
                     cancelCall(call)
                     return@launch
                 }
             }
         }
         return try {
-            if (!ready.await(5, TimeUnit.SECONDS)) return null
-            if (cancellation.get() != epoch) return null
+            if (!ready.await(LatencyProbeService.BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) return null
             val worker = remote.get() ?: return null
-            active.set(Active(worker, call))
+            synchronized(requests) {
+                if (cancelled()) return null
+                active.set(Active(worker, call))
+            }
             val input = Parcel.obtain()
             val output = Parcel.obtain()
             try {
@@ -247,7 +260,7 @@ class IsolatedLatencyWorker @Inject constructor(
                 input.writeString(request)
                 input.writeString(dns)
                 input.writeStrongBinder(callback)
-                if (cancellation.get() != epoch) return null
+                if (!current()) return null
                 if (worker.transact(LatencyProbeService.MEASURE, input, output, 0)) output.readString() else null
             } finally {
                 input.recycle()
@@ -259,7 +272,7 @@ class IsolatedLatencyWorker @Inject constructor(
             watch.cancel()
             active.updateAndGet { if (it?.nonce == call) null else it }
             context.unbindService(connection)
-            if (cancellation.get() != epoch) throw CancellationException("latency request cancelled")
+            if (!current()) throw CancellationException("latency request cancelled")
         }
     }
 }

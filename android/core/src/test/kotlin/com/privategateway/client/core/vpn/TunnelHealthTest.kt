@@ -16,11 +16,45 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TunnelHealthTest {
+    private val site = AccountApi.SITE.resolve("/").toString()
+
+    @Test
+    fun `an explicit IP works when the allow list cannot match names from TUN`() {
+        val allowed = RoutingSettings(blockOthers = true, rules = listOf(SiteRule("1.1.1.1", RuleAction.Proxy)))
+        val health = TunnelHealth()
+        assertEquals(listOf(StartCheck.TARGET), health.targets(allowed, recognizesDomains = false))
+        assertEquals(listOf(site), health.targets(allowed, recognizesDomains = true))
+        assertTrue(health.targets(allowed.copy(rules = emptyList()), recognizesDomains = false).isEmpty())
+    }
+
+    @Test
+    fun `an IP that works cannot mask a DNS failure on either ordinary route`() = runTest {
+        val health = TunnelHealth()
+        for (routing in listOf(RoutingSettings(), RoutingSettings(RoutingMode.Split))) {
+            val calls = mutableListOf<String>()
+            val ok = StartCheck.answers(2_000, 2_000, { testScheduler.currentTime }) {
+                health.probe(routing, 2_000) {
+                    calls += it
+                    if (it == StartCheck.TARGET) TunnelProbeResult.ANSWERED else TunnelProbeResult("UnknownHostException")
+                }
+            }
+            assertFalse(ok)
+            assertEquals(setOf(PingBatch.TARGET, site), calls.toSet())
+        }
+    }
+
+    @Test
+    fun `only an explicitly usable IP can confirm a connection if domain checks are unsafe`() {
+        val split = RoutingSettings(RoutingMode.Split, rules = listOf(SiteRule("192.0.2.0/24", RuleAction.Direct)))
+        assertEquals(listOf(StartCheck.TARGET), TunnelHealth().targets(split))
+        assertTrue(TunnelHealth().targets(split.copy(blockOthers = true)).isEmpty())
+    }
+
     @Test
     fun `start and subsequent checks keep the working target and switch back on failure`() = runTest {
         val health = TunnelHealth()
         val calls = mutableListOf<String>()
-        var working = PingBatch.TARGET
+        var working = site
         suspend fun check() = health.probe(RoutingSettings(), 10_000) { target ->
             calls += target
             if (target != working) delay(30_000)
@@ -30,10 +64,10 @@ class TunnelHealthTest {
         assertTrue(StartCheck.answers(10_000, 10_000, { testScheduler.currentTime }) { check() })
         assertEquals(10_000L, testScheduler.currentTime)
         assertTrue(check().answered)
-        working = StartCheck.TARGET
+        working = PingBatch.TARGET
         assertEquals(StartCheck.TIMED_OUT, check().failure)
         assertTrue(check().answered)
-        assertEquals(listOf(StartCheck.TARGET, PingBatch.TARGET, PingBatch.TARGET, PingBatch.TARGET, StartCheck.TARGET), calls)
+        assertEquals(listOf(PingBatch.TARGET, site, site, site, PingBatch.TARGET), calls)
     }
 
     @Test
@@ -48,7 +82,7 @@ class TunnelHealthTest {
             }
         }
         assertFalse(answered)
-        assertEquals(listOf(StartCheck.TARGET, PingBatch.TARGET), calls)
+        assertEquals(listOf(PingBatch.TARGET, site), calls)
         assertEquals(10_000L, testScheduler.currentTime)
     }
 
@@ -65,20 +99,19 @@ class TunnelHealthTest {
         check(RoutingSettings())
         check(split)
         check(split)
-        assertEquals(List(3) { StartCheck.TARGET }, calls)
+        assertEquals(listOf(PingBatch.TARGET, site, site), calls)
         val direct = SiteRule("1.1.0.0/16", RuleAction.Direct)
         assertEquals("NoTunnelTarget", check(split.copy(rules = listOf(direct))).failure)
         assertEquals("NoTunnelTarget", check(split.copy(rules = listOf(SiteRule("1.1.1.1", RuleAction.Direct)))).failure)
         assertEquals("NoTunnelTarget", check(split.copy(rules = listOf(SiteRule("::ffff:101:101", RuleAction.Direct)))).failure)
         assertEquals(3, calls.size)
         check(split.copy(rules = listOf(direct, SiteRule("1.1.1.1", RuleAction.Proxy))))
-        assertEquals(List(4) { StartCheck.TARGET }, calls)
+        assertEquals(listOf(PingBatch.TARGET, site, site, StartCheck.TARGET), calls)
     }
 
     @Test
     fun `block others starts with the public site root and only falls back to an explicitly allowed target`() = runTest {
         val health = TunnelHealth()
-        val site = AccountApi.SITE.resolve("/").toString()
         val calls = mutableListOf<String>()
         val restricted = RoutingSettings(blockOthers = true)
         suspend fun check(routing: RoutingSettings) = health.probe(routing, 5_000) {
@@ -91,7 +124,7 @@ class TunnelHealthTest {
         assertEquals(listOf(site, site), calls)
         val withTargets = restricted.copy(rules = listOf(SiteRule("1.1.1.1", RuleAction.Proxy), SiteRule("cloudflare.com", RuleAction.Proxy)))
         repeat(3) { check(withTargets) }
-        assertEquals(listOf(site, StartCheck.TARGET, PingBatch.TARGET), calls.takeLast(3))
+        assertEquals(listOf(site, PingBatch.TARGET, site), calls.takeLast(3))
         assertEquals("NoTunnelTarget", check(restricted.copy(rules = listOf(SiteRule(AccountApi.SITE.host, RuleAction.Block)))).failure)
         assertEquals(5, calls.size)
     }
@@ -110,7 +143,7 @@ class TunnelHealthTest {
 
         check(split("example.org", restricted = false))
         check(split("example.org", restricted = false))
-        assertEquals(listOf(StartCheck.TARGET, PingBatch.TARGET), calls)
+        assertEquals(listOf(PingBatch.TARGET, site), calls)
         check(split("example.org"))
         assertEquals(AccountApi.SITE.resolve("/").toString(), calls.last())
         assertEquals("NoTunnelTarget", check(split(AccountApi.SITE.host)).failure)

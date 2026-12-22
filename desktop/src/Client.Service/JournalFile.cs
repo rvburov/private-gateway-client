@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PrivateGateway.Client.Core;
+using PrivateGateway.Client.Core.Logging;
 
 namespace PrivateGateway.Client.Service;
 
@@ -45,6 +46,8 @@ public sealed class JournalFile(string folder) : IDisposable
                 var writer = _writer ??= Open();
                 if (writer.BaseStream.Length >= MaxSize)
                 {
+                    // Если закрытие не удалось, не пытаемся закрыть повторно или сменить файл.
+                    _writer = null;
                     writer.Dispose();
                     File.Move(Current, Previous, overwrite: true);
                     writer = _writer = Open();
@@ -55,8 +58,7 @@ public sealed class JournalFile(string folder) : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                _writer?.Dispose();
-                _writer = null;
+                CloseWriter();
             }
         }
     }
@@ -99,8 +101,22 @@ public sealed class JournalFile(string folder) : IDisposable
     {
         lock (_gate)
         {
-            _writer?.Dispose();
-            _writer = null;
+            CloseWriter();
+        }
+    }
+
+    private void CloseWriter()
+    {
+        // Dispose повторяет Flush и тоже может завершиться ошибкой. Следующая запись откроет файл заново.
+        var writer = _writer;
+        _writer = null;
+        try
+        {
+            writer?.Dispose();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Журнал в памяти остается доступен и при отказе диска.
         }
     }
 
@@ -145,7 +161,8 @@ public sealed class JournalFile(string folder) : IDisposable
                 && DateTimeOffset.TryParse(json["time"]?.GetValue<string>(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
                 && Enum.TryParse<JournalLevel>(json["level"]?.GetValue<string>(), out var level)
                 && json["source"]?.GetValue<string>() is { } source && json["message"]?.GetValue<string>() is { } message
-                ? new JournalEntry(time, level, source, message)
+                // Прошлая версия могла оставить в файле имя пользователя или MAC.
+                ? new JournalEntry(time, level, source, SecretMasker.Mask(message))
                 : null;
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException)

@@ -27,7 +27,7 @@ interface GuardEvents {
 /**
  * Наблюдение за связью, пока защита включена, и переподключение — `WatchLoopAsync` и `ReconnectLoopAsync` десктопа:
  * [HealthWatch] решает, когда пробовать и когда связь пропала, [Reconnection] — паузы и предел попыток по политике.
- * Попытка — [restart] (новые карта туннеля и ядро к тому же серверу, под замком службы) и одна проба; удалась — снова
+ * Попытка — [restart] (новые карта туннеля и ядро к тому же серверу, под замком службы) и до двух проб; удалась — снова
  * «Защищено». Код, который повтором не лечится (сервер удален, VPN занят другой программой, ядро не берется за сервер), —
  * сразу «Ошибка». [nudge] (сеть сменилась, телефон проснулся) — проба или попытка сразу. Сразу после подключения —
  * проба без ожидания. Работает, пока не сдастся или его не отменят; время — [clock], мс.
@@ -74,12 +74,22 @@ class TunnelGuard(
             return false
         }
 
+        var lastError: String? = null
+        fun expired(): Boolean = clock() - reconnection.lostAt >= timing.giveUpAfterMs
         events.reconnecting(reconnection.attempt)
         while (true) {
-            waitUntil({ reconnection.nextAttemptAt }, reconnection::nudge)
+            val limit = if (policy() == ReconnectPolicy.UpTo5Minutes) reconnection.lostAt + timing.giveUpAfterMs else Long.MAX_VALUE
+            waitUntil({ minOf(reconnection.nextAttemptAt, limit) }, reconnection::nudge)
+            val mode = policy()
+            if (mode == ReconnectPolicy.Never || mode == ReconnectPolicy.UpTo5Minutes && expired()) {
+                events.gaveUp(if (online()) lastError ?: lost() else TunnelErrors.NETWORK_UNAVAILABLE)
+                return false
+            }
             // Сети нет — новые ядро и карта туннеля не помогут: срок политики идет, попытки ждут сеть (сигнал — nudge).
             // Окну и уведомлениям об этом говорит «Нет сети» (offline), а не номер попытки.
             if (!online()) {
+                // Забираем сигнал и без перезапуска. Иначе следующая пауза снова равна нулю.
+                reconnection.begin()
                 if (reconnection.failed(clock(), policy()) == ReconnectStep.GiveUp) {
                     events.gaveUp(TunnelErrors.NETWORK_UNAVAILABLE)
                     return false
@@ -94,9 +104,22 @@ class TunnelGuard(
                 return false
             }
 
-            if (error == null && probe()) {
-                events.protectedAgain()
-                return true
+            lastError = error
+            // Первая цель может быть недоступна и при исправном туннеле. Не пересоздаем карту ради второй.
+            if (error == null) {
+                for (check in 1..2) {
+                    if (!online()) break
+                    val answered = if (mode == ReconnectPolicy.UpTo5Minutes) {
+                        val left = timing.giveUpAfterMs - (clock() - reconnection.lostAt)
+                        withTimeoutOrNull(left) { probe() } == true && !expired()
+                    } else {
+                        probe()
+                    }
+                    if (answered && online()) {
+                        events.protectedAgain()
+                        return true
+                    }
+                }
             }
 
             if (reconnection.failed(clock(), policy()) == ReconnectStep.GiveUp) {
@@ -155,12 +178,8 @@ object StartCheck {
     /** Вид отказа, когда проба не уложилась в свой срок целиком: сокет сам не сдался. */
     const val TIMED_OUT = "TimedOut"
 
-    /**
-     * Адрес пробы — по IP, без поиска имени: свой DNS пользователя может быть недоступен до входа в туннель или вовсе, а
-     * проверяется путь через сервер, а не DNS. Любой ответ HTTPS (сертификат 1.1.1.1 выписан на сам IP) — сервер
-     * пропускает трафик; HTTP без TLS Android приложению не дает.
-     */
-    const val TARGET = "https://1.1.1.1/"
+    /** Резерв только для правил, при которых ни одно контрольное имя нельзя безопасно проверить через VPN. */
+    const val TARGET = "https://1.1.1.1/cdn-cgi/trace"
 
     /**
      * Ответил ли профиль: [probe] до первого ответа, пока от начала не прошло [budgetMs], и не меньше [MIN_TRIES] раз;
@@ -203,7 +222,7 @@ object StartCheck {
 }
 
 /**
- * Итог пробы: [failure] — null, если пришел ответ HTTP; иначе вид отказа — имя класса исключения, без текста: в тексте
+ * Итог пробы: [failure] — null, если пришел успешный ответ HTTP; иначе вид отказа — имя класса исключения, без текста: в тексте
  * бывает адрес.
  */
 data class TunnelProbeResult(val failure: String?) {
@@ -227,7 +246,7 @@ data class StartProbe(val attempt: Int, val failure: String?, val ms: Long) {
 
 /**
  * Проба связи через туннель — запрос HEAD к проверочному адресу из процесса приложения (приложение из своего VPN не
- * исключено), как `ReachesAsync` десктопа: любой ответ HTTP — связь есть; нет ответа за [timeoutMs] — нет.
+ * исключено), как `ReachesAsync` десктопа: только успешный ответ HTTP без перехода — связь есть; нет ответа за [timeoutMs] — нет.
  */
 object TunnelProbe {
     /** Есть ли ответ. Блокирует поток — вызывать не из главного. */
@@ -253,10 +272,10 @@ object TunnelProbe {
             connection.readTimeout = timeoutMs
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            if (connection.responseCode > 0) {
-                TunnelProbeResult.ANSWERED
-            } else {
-                TunnelProbeResult(TunnelProbeResult.NOT_HTTP)
+            when (val status = connection.responseCode) {
+                in 200..299 -> TunnelProbeResult.ANSWERED
+                in 100..599 -> TunnelProbeResult("Http$status")
+                else -> TunnelProbeResult(TunnelProbeResult.NOT_HTTP)
             }
         } finally {
             connection.disconnect()

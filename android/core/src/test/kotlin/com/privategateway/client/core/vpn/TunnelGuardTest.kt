@@ -20,12 +20,13 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class TunnelGuardTest {
     /** Служба для проверки: пробы и попытки по очереди из списков, события — строками с временем. */
-    private class Rig(scope: TestScope, probes: List<Boolean>, restarts: List<String?> = emptyList()) : GuardEvents {
+    private class Rig(scope: TestScope, probes: List<Boolean>, restarts: List<String?> = emptyList(), timing: ReconnectTiming = ReconnectTiming()) : GuardEvents {
         val log = mutableListOf<String>()
         val probesAt = mutableListOf<Long>()
         val restartsAt = mutableListOf<Long>()
         var policy = ReconnectPolicy.Backoff60Seconds
         var online = true
+        var onlineChecks = 0
         private val probeQueue = ArrayDeque(probes)
         private val restartQueue = ArrayDeque(restarts)
         private val clock = { scope.testScheduler.currentTime }
@@ -45,7 +46,11 @@ class TunnelGuardTest {
                 restartQueue.removeFirstOrNull()
             },
             events = this,
-            online = { online },
+            timing = timing,
+            online = {
+                check(++onlineChecks < 1_000) { "переподключение зациклилось без ожидания" }
+                online
+            },
         )
 
         override suspend fun reconnecting(attempt: Int) {
@@ -78,6 +83,19 @@ class TunnelGuardTest {
     }
 
     /** Сеть вернулась — попытка сразу по сигналу, и защита снова включена. */
+    @Test
+    fun `a loss notification during backoff is consumed even without a restart`() = runTest {
+        val rig = Rig(this, probes = listOf(false, false))
+        val job = start(rig)
+        advanceTimeBy(2_500)
+        rig.online = false
+        rig.guard.nudge()
+        advanceTimeBy(10_000)
+        job.cancel()
+        assertTrue(rig.onlineChecks in 1..5)
+        assertTrue(rig.restartsAt.isEmpty())
+    }
+
     @Test
     fun `network coming back resumes the attempts`() = runTest {
         val rig = Rig(this, probes = listOf(false, false, true))
@@ -129,6 +147,27 @@ class TunnelGuardTest {
     }
 
     @Test
+    fun `fallback succeeds after restart without tearing down the working tunnel`() = runTest {
+        val rig = Rig(this, probes = listOf(false, false, false, true))
+        val job = start(rig)
+        advanceTimeBy(10_000)
+        job.cancel()
+        assertEquals(listOf("reconnecting 1 @2000", "restart 1 @3000", "protected @5000"), rig.log)
+    }
+
+    @Test
+    fun `a stale answer after network loss cannot restore protection`() = runTest {
+        val rig = Rig(this, probes = listOf(false, false, true))
+        val job = start(rig)
+        advanceTimeBy(3_500)
+        rig.online = false
+        advanceTimeBy(5_000)
+        job.cancel()
+        assertFalse(rig.log.any { it.startsWith("protected") })
+        assertEquals(listOf(3_000L), rig.restartsAt)
+    }
+
+    @Test
     fun `pauses double up to a minute and a network change tries at once`() = runTest {
         val rig = Rig(this, probes = listOf(false, false), restarts = List(8) { TunnelErrors.CORE_FAILED })
         val job = start(rig)
@@ -158,6 +197,16 @@ class TunnelGuardTest {
     }
 
     @Test
+    fun `a slow successful probe cannot overrun the reconnect limit`() = runTest {
+        val rig = Rig(this, listOf(false, false, true), timing = ReconnectTiming(giveUpAfterMs = 1_500))
+        rig.policy = ReconnectPolicy.UpTo5Minutes
+        val job = start(rig)
+        advanceTimeBy(6_000)
+        job.cancel()
+        assertEquals("gave up ${TunnelErrors.SERVER_NOT_RESPONDING} @3500", rig.log.last())
+    }
+
+    @Test
     fun `up to five minutes gives up with the server not responding`() = runTest {
         val rig = Rig(this, probes = List(200) { false })
         rig.policy = ReconnectPolicy.UpTo5Minutes
@@ -168,7 +217,8 @@ class TunnelGuardTest {
         val last = rig.log.last()
         assertTrue(last.startsWith("gave up ${TunnelErrors.SERVER_NOT_RESPONDING}"), last)
         val at = last.substringAfter('@').toLong()
-        assertTrue(at - 2_000 >= 5 * 60_000L && at - 2_000 < 6 * 60_000L, "сдались через 5 минут после обрыва, а не раньше: $at")
+        assertEquals(302_000L, at, "последняя пауза не продлевает срок")
+        assertTrue(rig.restartsAt.all { it < at })
     }
 
     @Test
@@ -204,17 +254,23 @@ class TunnelGuardTest {
     }
 
     @Test
-    fun `probe answers on any http response and not on silence or refusal`() {
+    fun `probe requires success without redirects and rejects silence or refusal`() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/204") { it.sendResponseHeaders(204, -1); it.close() }
         server.createContext("/500") { it.sendResponseHeaders(500, -1); it.close() }
+        server.createContext("/redirect") {
+            it.responseHeaders.add("Location", "/204")
+            it.sendResponseHeaders(302, -1)
+            it.close()
+        }
         server.start()
         val silent = ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
         val closed = ServerSocket(0).use { it.localPort }
         try {
             val port = server.address.port
             assertTrue(TunnelProbe.answers("http://127.0.0.1:$port/204", 2_000))
-            assertTrue(TunnelProbe.answers("http://127.0.0.1:$port/500", 2_000), "любой ответ — сервер на связи")
+            assertEquals("Http500", TunnelProbe.check("http://127.0.0.1:$port/500", 2_000).failure)
+            assertEquals("Http302", TunnelProbe.check("http://127.0.0.1:$port/redirect", 2_000).failure)
             assertFalse(TunnelProbe.answers("http://127.0.0.1:${silent.localPort}/", 300), "соединение есть, ответа нет")
             assertFalse(TunnelProbe.answers("http://127.0.0.1:$closed/", 2_000))
         } finally {

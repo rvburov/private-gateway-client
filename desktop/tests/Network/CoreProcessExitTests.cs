@@ -103,6 +103,25 @@ public sealed class CoreProcessExitTests
         actual.ExitCode.ShouldBe(inversion.ExitCode);
     }
 
+    [Fact]
+    public async Task A_relay_that_exited_before_attachment_stops_its_dependent_core()
+    {
+        using var native = Process.Start(Sleep())!;
+        using var relay = Process.Start(Sleep())!;
+        using var core = (CoreProcess)Wrap.Invoke([native, null]);
+        using var companion = (CoreProcess)Wrap.Invoke([relay, null]);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        companion.Exited += (_, _) => exited.TrySetResult();
+        relay.Kill();
+        var cancellation = TestContext.Current.CancellationToken;
+        await exited.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+
+        core.Attach(companion);
+
+        await native.WaitForExitAsync(cancellation).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+        core.HasExited.ShouldBeTrue();
+    }
+
     private static ProcessStartInfo Sleep() => OperatingSystem.IsWindows()
         ? new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "PING.EXE"))
         { UseShellExecute = false, CreateNoWindow = true, ArgumentList = { "-n", "30", "127.0.0.1" } }

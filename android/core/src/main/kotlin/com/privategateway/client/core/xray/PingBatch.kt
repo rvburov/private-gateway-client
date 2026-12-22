@@ -14,9 +14,12 @@ data class PingTarget(val id: String, val server: ServerDefinition)
  * Порция замера — один вызов `LibXray.invoke`: серверы [ids] и готовый запрос [request]. В запросе — выходы серверов с
  * ключами, поэтому в текст порции (журнал, отладка) он не попадает.
  */
-class PingChunk(val ids: List<String>, val request: String) {
+class PingChunk(val ids: List<String>, val request: String, private val timeoutSeconds: Int = PingBatch.TIMEOUT_SECONDS) {
     /** Замер каждого сервера порции по ответу libXray на [request]. */
-    fun results(response: String?): Map<String, Latency> = ids.zip(PingBatch.parse(response, ids.size)).toMap()
+    fun results(response: String?): Map<String, Latency> = ids.zip(PingBatch.parse(response, ids.size)).associate { (id, latency) ->
+        // Обе фазы HEAD делят один срок. Время второго запроса не может превышать срок всей пробы.
+        id to if ((latency.ms ?: 0) > timeoutSeconds * 1_000L) Latency.failed(LatencyFailure.NoResponse, LatencyReason.Timeout) else latency
+    }
 
     /** Текст ошибок libXray по серверам порции, у которых он есть, — только для журнала через маскировку. */
     fun errors(response: String?): Map<String, String> =
@@ -31,8 +34,8 @@ class PingPlan(val chunks: List<PingChunk>, val unsupported: Map<String, Latency
 /**
  * Задержка серверов через libXray (`pingBatch`) — то, что у десктопа делает `LatencyProbe` отдельным процессом Xray: через
  * настоящее ядро, а не пингом адреса. На каждый сервер — конфиг из одного выхода, того же, что собирает [XrayConfig] для
- * туннеля; libXray поднимает их в своем экземпляре ядра и через каждый шлет запрос HEAD к проверочному адресу (десктоп —
- * GET); задержка — до ответа. За вызов — не больше [MAX_CONFIGS] серверов, все одновременно. Сервер, за который ядро не
+ * туннеля. В нашей сборке libXray делает два HEAD к проверочному адресу по одному соединению. Оба ответа должны
+ * быть 2xx, задержка — время второго запроса без прогрева. За вызов — не больше [MAX_CONFIGS] серверов, все одновременно. Сервер, за который ядро не
  * возьмется, в libXray не отправляется. Текст ошибок libXray в результат не попадает: в нем бывают адреса серверов.
  */
 object PingBatch {
@@ -82,7 +85,7 @@ object PingBatch {
         }
 
         val chunks = configs.chunked(MAX_CONFIGS).map { chunk ->
-            PingChunk(chunk.map { it.first }, request(chunk.map { it.second }, url, timeoutSeconds))
+            PingChunk(chunk.map { it.first }, request(chunk.map { it.second }, url, timeoutSeconds), timeoutSeconds)
         }
         return PingPlan(chunks, unsupported)
     }
@@ -114,7 +117,7 @@ object PingBatch {
             null
         }
 
-        if (root?.get("success") != true) {
+        if (root?.get("success") != true || !root["error"].isEmptyError()) {
             return failed
         }
 
@@ -140,22 +143,25 @@ object PingBatch {
         }
 
         val results = (root?.get("data") as? Map<*, *>)?.get("results") as? List<*>
-        if (root?.get("success") != true || results?.size != count) {
+        if (root?.get("success") != true || !root["error"].isEmptyError() || results?.size != count) {
             return none
         }
 
         return results.map { ((it as? Map<*, *>)?.get("error") as? String)?.takeIf { text -> text.isNotBlank() } }
     }
 
+    private fun Any?.isEmptyError(): Boolean = this == null || this is String && isBlank()
+
     private fun item(result: Map<*, *>?): Latency {
         val delay = (result?.get("delay") as? JsonTree.JsonNumber)?.text?.toLongOrNull()
         // Почему нет ответа — по тексту ошибки ядра (как LatencyDiagnostic десктопа); сам текст не хранится.
         val reason = LatencyReason.of(result?.get("error") as? String, timedOut = delay == DELAY_TIMEOUT)
         return when {
-            result?.get("success") != true || delay == null -> Latency.failed(LatencyFailure.NoResponse, reason)
+            result?.get("success") != true || !result["error"].isEmptyError() || delay == null || delay !in 0L..Int.MAX_VALUE.toLong() ->
+                Latency.failed(LatencyFailure.NoResponse, reason)
             // Признак вместо задержки — не ответ, даже если флаг успеха говорит иное.
             delay == DELAY_ERROR || delay == DELAY_TIMEOUT -> Latency.failed(LatencyFailure.NoResponse, reason)
-            else -> Latency.of(delay.coerceIn(1, Int.MAX_VALUE.toLong()).toInt())
+            else -> Latency.of(delay.toInt())
         }
     }
 }

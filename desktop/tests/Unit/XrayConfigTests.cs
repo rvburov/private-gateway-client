@@ -249,7 +249,7 @@ public sealed class XrayConfigTests
         });
         Servers(custom).ShouldBe(["192.0.2.53"]);
         custom["dns"]!["queryStrategy"]!.GetValue<string>().ShouldBe("UseIPv4");
-        Outbound(custom, XrayConfigBuilder.DirectTag)["settings"]!["domainStrategy"]!.GetValue<string>().ShouldBe("UseIPv4");
+        DirectStrategy(custom).ShouldBe("ForceIPv4", "при ошибке DNS ядра ОС не должна подменить выбор IPv4 или резолвера");
     }
 
     [Theory]
@@ -569,10 +569,9 @@ public sealed class XrayConfigTests
                 "сервер по имени: служба ищет его адрес и через DNS ОС в туннеле — ей нужен настоящий");
         Sniffing(config).ShouldBe((true, "http,tls,quic,fakedns", false, true),
             "имя по адресу из пула; для остальных адресов домен — только для правил");
-        Outbound(config, XrayConfigBuilder.DirectTag)["settings"]!["domainStrategy"]!.GetValue<string>()
-            .ShouldBe("UseIPv4v6", "имя из FakeDNS разрешает DNS ядра через туннель, а не DNS ОС; сначала IPv4 — UseIP брал бы адрес наугад");
-        Outbound(XrayConfigBuilder.Build(Request(server, protection: fake with { Addresses = AddressPreference.PreferIpv6 }), tun).Config!,
-            XrayConfigBuilder.DirectTag)["settings"]!["domainStrategy"]!.GetValue<string>().ShouldBe("UseIPv6v4", "по «Приоритету адресов»");
+        DirectStrategy(config).ShouldBe("ForceIPv4v6", "имя из FakeDNS разрешает только DNS ядра с предпочтением IPv4");
+        DirectStrategy(XrayConfigBuilder.Build(Request(server, protection: fake with { Addresses = AddressPreference.PreferIpv6 }), tun).Config!)
+            .ShouldBe("ForceIPv6v4", "по «Приоритету адресов»");
 
         var bare = XrayConfigBuilder.Build(Request(server, protection: fake, connection: ConnectionSettings.Default with { Sniffing = false }), tun).Config!;
         Sniffing(bare).ShouldBe((true, "fakedns", true, true), "без распознавания FakeDNS берет имя по адресу, не читая данных");
@@ -581,7 +580,7 @@ public sealed class XrayConfigTests
         proxy.ContainsKey("fakedns").ShouldBeFalse("в режиме прокси программы отдают имя сами");
         Servers(proxy).ShouldBe([XrayConfigBuilder.DefaultDns]);
         Sniffing(proxy).ShouldBe((true, "http,tls,quic", false, true));
-        Outbound(proxy, XrayConfigBuilder.DirectTag)["settings"]!["domainStrategy"]!.GetValue<string>().ShouldBe("AsIs");
+        DirectStrategy(proxy).ShouldBe("AsIs");
 
         Strategy(config).ShouldBe("AsIs", "правилам адрес имени не нужен — имя разрешает сервер, без запроса к DNS через туннель");
         Strategy(XrayConfigBuilder.Build(Request(server, protection: fake with { AllowLan = true }), tun).Config!)
@@ -598,6 +597,56 @@ public sealed class XrayConfigTests
         plain.ContainsKey("fakedns").ShouldBeFalse();
         Servers(plain).ShouldBe([XrayConfigBuilder.DefaultDns]);
         Sniffing(plain).ShouldBe((true, "http,tls,quic", false, true));
+    }
+
+    [Theory]
+    [InlineData(DnsChoice.Profile, null, XrayConfigBuilder.DefaultDns)]
+    [InlineData(DnsChoice.Quad9Doh, null, "https://9.9.9.9/dns-query")]
+    [InlineData(DnsChoice.Custom, "https://dns.example.com/dns-query", "https://dns.example.com/dns-query")]
+    [InlineData(DnsChoice.Custom, "192.168.1.53", "192.168.1.53")]
+    public void Real_names_never_fall_back_to_a_fake_address_or_a_second_resolver(DnsChoice choice, string? custom, string expected)
+    {
+        var server = Link("vless/reality-vision") with { Host = "vpn.example.com" };
+        var tun = new TunLink(31000, TunKey, "198.51.100.20");
+        var protection = ProtectionSettings.Default with { FakeDns = true, Dns = choice, CustomDns = custom };
+        var config = XrayConfigBuilder.Build(Request(server, protection: protection), tun).Config.ShouldNotBeNull();
+        var dns = config["dns"]!;
+        dns["disableFallbackIfMatch"]!.GetValue<bool>().ShouldBeTrue("ошибка служебного имени не должна вести к FakeDNS");
+        Servers(config).ShouldBe([$"{expected} → domain:msftncsi.com,domain:msftconnecttest.com,full:vpn.example.com", "fakedns", expected]);
+        dns["servers"]![0]!["timeoutMs"].ShouldBeNull("полный штатный срок резолвера");
+        dns["enableParallelQuery"].ShouldBeNull("успех FakeDNS не должен отправлять дополнительный запрос");
+        var plain = XrayConfigBuilder.Build(Request(server, protection: protection with { FakeDns = false }), tun).Config.ShouldNotBeNull();
+        Servers(plain).ShouldBe([expected]);
+        plain["dns"]!["disableFallbackIfMatch"]!.GetValue<bool>().ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Direct_site_rules_cover_programs_but_never_the_cores_own_resolver(bool vpn, bool extraProxy)
+    {
+        var routing = new RoutingSettings(RoutingMode.Split, [], [
+            new DomainRule("1.1.1.0/24", RuleAction.Direct),
+            new DomainRule("dns.example.com", RuleAction.Direct),
+            new DomainRule("blocked.example.com", RuleAction.Block),
+        ], BlockOthers: true);
+        var request = Request(Link("vless/reality-vision"), vpn ? ConnectionMode.Vpn : ConnectionMode.Proxy,
+            connection: ConnectionSettings.Default with { VpnSystemProxy = extraProxy }, routing: routing);
+        var config = XrayConfigBuilder.Build(request, vpn ? new TunLink(31000, TunKey, "198.51.100.20") : null).Config.ShouldNotBeNull();
+        var rules = config["routing"]!["rules"]!.AsArray();
+        var direct = rules.Where(r => r!["outboundTag"]!.GetValue<string>() == XrayConfigBuilder.DirectTag).ToList();
+        direct.Count.ShouldBe(2);
+        foreach (var rule in direct)
+        {
+            rule!["inboundTag"]!.AsArray().Select(tag => tag!.GetValue<string>()).ShouldBe(
+                extraProxy ? new[] { XrayConfigBuilder.InboundTag, XrayConfigBuilder.LocalProxyTag } : new[] { XrayConfigBuilder.InboundTag });
+        }
+
+        rules.Single(r => r!["domain"]?[0]?.GetValue<string>() == "domain:blocked.example.com")!["inboundTag"]
+            .ShouldBeNull("явное правило блокировки действует и на запросы ядра");
+        config["outbounds"]![0]!["tag"]!.GetValue<string>().ShouldBe(XrayConfigBuilder.ProxyTag, "выход ядра по умолчанию");
+        Servers(config).ShouldBe([XrayConfigBuilder.DefaultDns]);
     }
 
     [Fact]
@@ -752,6 +801,13 @@ public sealed class XrayConfigTests
         config["outbounds"]!.AsArray().Single(o => o!["tag"]!.GetValue<string>() == tag)!;
 
     private static string Strategy(JsonObject config) => config["routing"]!["domainStrategy"]!.GetValue<string>();
+
+    private static string DirectStrategy(JsonObject config)
+    {
+        var direct = Outbound(config, XrayConfigBuilder.DirectTag);
+        direct["settings"]!["domainStrategy"].ShouldBeNull("Xray 26.10.21 объявил параметр freedom.domainStrategy устаревшим");
+        return direct["streamSettings"]!["sockopt"]!["domainStrategy"]!.GetValue<string>();
+    }
 
     /// <summary>Распознавание первого входа; destOverride — через запятую.</summary>
     private static (bool Enabled, string DestOverride, bool MetadataOnly, bool RouteOnly) Sniffing(JsonObject config)

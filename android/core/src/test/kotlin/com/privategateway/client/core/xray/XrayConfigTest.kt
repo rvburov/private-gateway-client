@@ -323,7 +323,24 @@ class XrayConfigTest {
         assertEquals(JsonArray(listOf(JsonPrimitive("203.0.113.0/24"))), own[3]["ip"], "подсеть — условием IP")
         assertNull(own[3]["domain"])
         assertEquals("proxy", own[3]["outboundTag"]!!.jsonPrimitive.content)
-        assertTrue(own.all { it["inboundTag"] == null })
+        val tun = JsonArray(listOf(JsonPrimitive(XrayConfig.TUN_TAG)))
+        assertEquals(listOf(tun, null, tun, null), own.map { it["inboundTag"] })
+    }
+
+    @Test
+    fun `a direct subnet containing the public resolver is only a route for apps`() {
+        val settings = CoreSettings(rules = listOf(SiteRule("1.1.1.0/24", RuleAction.Direct)), blockOthers = true)
+        val config = build(reality, settings, 3)
+        val routes = rules(config)
+        val tun = JsonArray(listOf(JsonPrimitive(XrayConfig.TUN_TAG)))
+        val dns = routes.single { it["outboundTag"] == JsonPrimitive(XrayConfig.DNS_TAG) }
+        assertEquals(tun, dns["inboundTag"], "запросы ядра не должны снова попадать на вход DNS из TUN")
+        assertEquals("53", dns["port"]!!.jsonPrimitive.content)
+        val direct = routes.single { it["outboundTag"] == JsonPrimitive(XrayConfig.DIRECT_TAG) }
+        assertEquals(JsonArray(listOf(JsonPrimitive("1.1.1.0/24"))), direct["ip"])
+        assertEquals(tun, direct["inboundTag"], "DoH самого ядра остается на основном выходе")
+        assertEquals(XrayConfig.PROXY_TAG, config["outbounds"]!!.jsonArray.first().jsonObject["tag"]!!.jsonPrimitive.content)
+        assertEquals(tun, routes.last()["inboundTag"], "запрет остальных сайтов не должен заблокировать DNS ядра")
     }
 
     /** Решение 739: «Только этот адрес» — условием «full:», и точнее — раньше, как у десктопа. */
@@ -417,6 +434,7 @@ class XrayConfigTest {
     fun `fake dns answers from its pool and keeps the real address for the server name`() {
         val plain = build(reality, CoreSettings(), 3)
         assertNull(plain["fakedns"], "FakeDNS по умолчанию выключен")
+        assertFalse(plain["dns"]!!.jsonObject["disableFallbackIfMatch"]!!.jsonPrimitive.boolean)
         assertEquals(listOf("http", "tls", "quic"), sniffing(plain)["destOverride"]!!.jsonArray.map { it.jsonPrimitive.content })
 
         val byName = server(
@@ -430,10 +448,11 @@ class XrayConfigTest {
         val real = servers[0].jsonObject
         assertEquals(listOf("full:server.example.com"), real["domains"]!!.jsonArray.map { it.jsonPrimitive.content }, "имя сервера — настоящим адресом")
         assertTrue(real["skipFallback"]!!.jsonPrimitive.boolean)
+        assertTrue(fake["dns"]!!.jsonObject["disableFallbackIfMatch"]!!.jsonPrimitive.boolean)
         assertEquals(listOf("fakedns", XrayConfig.DEFAULT_DNS), servers.drop(1).map { it.jsonPrimitive.content })
         assertEquals(listOf("http", "tls", "quic", "fakedns"), sniffing(fake)["destOverride"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertTrue(sniffing(fake)["routeOnly"]!!.jsonPrimitive.boolean)
-        assertEquals("UseIPv4v6", outbound(fake, "direct")["settings"]!!.jsonObject["domainStrategy"]!!.jsonPrimitive.content)
+        assertEquals("ForceIPv4v6", socketStrategy(outbound(fake, "direct")))
         assertEquals("AsIs", fake["routing"]!!.jsonObject["domainStrategy"]!!.jsonPrimitive.content)
         val poolRule = rules(fake)[1]
         assertEquals(JsonArray(listOf(JsonPrimitive(XrayConfig.FAKE_DNS_POOL))), poolRule["ip"], "остаток пула — в блок сразу после DNS")
@@ -445,7 +464,105 @@ class XrayConfigTest {
         assertEquals(listOf("fakedns"), sniffing(byAddress)["destOverride"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertTrue(sniffing(byAddress)["metadataOnly"]!!.jsonPrimitive.boolean)
         assertEquals("IPIfNonMatch", byAddress["routing"]!!.jsonObject["domainStrategy"]!!.jsonPrimitive.content, "локальной сети нужен адрес")
-        assertEquals("UseIPv4", outbound(byAddress, "direct")["settings"]!!.jsonObject["domainStrategy"]!!.jsonPrimitive.content)
+        assertEquals("ForceIPv4", socketStrategy(outbound(byAddress, "direct")))
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+        "false, false, ForceIPv4, ForceIPv4",
+        "false, true, ForceIPv4, ForceIPv4",
+        "true, false, AsIs, ForceIPv4v6",
+        "true, true, ForceIPv4v6, ForceIPv4v6",
+    )
+    fun `freedom uses socket dns policy without fallback to the physical resolver`(ipv6: Boolean, fake: Boolean, direct: String, local: String) {
+        val settings = CoreSettings(ipv6 = ipv6, fakeDns = fake)
+        val vpn = build(reality, settings, 3)
+        val filter = Json.parseToJsonElement(XrayConfig.build(reality, settings, 3, localOnly = true).json!!).jsonObject
+        assertEquals(direct, socketStrategy(outbound(vpn, XrayConfig.DIRECT_TAG)))
+        assertEquals(local, socketStrategy(outbound(filter, XrayConfig.PROXY_TAG)))
+        assertEquals("freedom", outbound(filter, XrayConfig.PROXY_TAG)["protocol"]!!.jsonPrimitive.content)
+        assertEquals("vless", outbound(vpn, XrayConfig.PROXY_TAG)["protocol"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `private dns and local filtering do not send the resolver back to the tun dns input`() {
+        val settings = CoreSettings(dns = "192.168.1.53", lanDns = "192.168.1.53", allowLan = true, blockOthers = true, fakeDns = true)
+        val config = Json.parseToJsonElement(XrayConfig.build(reality, settings, 3, localOnly = true).json!!).jsonObject
+        val routes = rules(config)
+        val tun = JsonArray(listOf(JsonPrimitive(XrayConfig.TUN_TAG)))
+        assertEquals(tun, routes.first()["inboundTag"])
+        assertEquals(JsonPrimitive(XrayConfig.DNS_TAG), routes.first()["outboundTag"])
+        assertEquals(JsonArray(listOf(JsonPrimitive(XrayConfig.FAKE_DNS_POOL))), routes[1]["ip"])
+        assertEquals(JsonPrimitive(XrayConfig.BLOCK_TAG), routes[1]["outboundTag"])
+        val resolver = routes.single { it["ip"] == JsonArray(listOf(JsonPrimitive(settings.dns))) }
+        assertEquals(JsonPrimitive("53"), resolver["port"])
+        assertNull(resolver["inboundTag"])
+        assertEquals(JsonPrimitive(XrayConfig.DIRECT_TAG), resolver["outboundTag"])
+        assertEquals(tun, routes.last()["inboundTag"])
+        assertEquals(JsonPrimitive(XrayConfig.BLOCK_TAG), routes.last()["outboundTag"])
+        assertEquals(listOf("fakedns", settings.dns), config["dns"]!!.jsonObject["servers"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `allowing IPs after FakeDNS keeps a failed lookup closed and explicit names ahead of resolution`() {
+        val sites = listOf(SiteRule("denied.example.org", RuleAction.Block), SiteRule("1.1.1.1", RuleAction.Proxy))
+        val settings = CoreSettings(fakeDns = true, blockOthers = true, rules = sites)
+        val config = build(reality, settings, 3)
+        val routes = rules(config)
+        val resolver = JsonPrimitive("dns-core")
+        assertEquals(JsonPrimitive("IPIfNonMatch"), config["routing"]!!.jsonObject["domainStrategy"])
+        assertEquals(JsonPrimitive("block"), config["outbounds"]!!.jsonArray.first().jsonObject["tag"])
+        assertEquals(resolver, config["dns"]!!.jsonObject["tag"])
+        assertEquals(JsonArray(listOf(resolver)), routes.last()["inboundTag"])
+        assertEquals(JsonPrimitive("proxy"), routes.last()["outboundTag"])
+        assertTrue(routes.none { it["network"] == JsonPrimitive("tcp,udp") })
+        val deny = routes.single { it["domain"] == JsonArray(listOf(JsonPrimitive("domain:denied.example.org"))) }
+        assertEquals(JsonPrimitive("block"), deny["outboundTag"])
+        val allow = routes.single { it["ip"] == JsonArray(listOf(JsonPrimitive("1.1.1.1"))) }
+        assertEquals(JsonPrimitive("proxy"), allow["outboundTag"])
+        assertTrue(routes.indexOf(deny) < routes.indexOf(allow))
+        for (other in listOf(settings.copy(fakeDns = false), settings.copy(blockOthers = false), settings.copy(rules = sites.take(1)))) {
+            val ordinary = build(reality, other, 3)
+            assertEquals(JsonPrimitive("proxy"), ordinary["outbounds"]!!.jsonArray.first().jsonObject["tag"])
+            assertNull(ordinary["dns"]!!.jsonObject["tag"])
+        }
+    }
+
+    @Test
+    fun `fake dns reserves real addresses for separate xhttp downloads without adding sni or headers`() {
+        val profile = fixture("xhttp-extra").copy(host = "upload.example.org")
+        val settings = CoreSettings(fakeDns = true)
+        val dns = build(profile, settings, 3)["dns"]!!.jsonObject
+        val first = dns["servers"]!!.jsonArray.first().jsonObject
+        assertEquals(listOf("full:upload.example.org", "full:download.example.com"), first["domains"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(dns["disableFallbackIfMatch"]!!.jsonPrimitive.boolean)
+        assertTrue(first["skipFallback"]!!.jsonPrimitive.boolean)
+
+        val address = build(fixture("xhttp-extra"), settings, 3)["dns"]!!.jsonObject
+        val names = address["servers"]!!.jsonArray.first().jsonObject["domains"]!!.jsonArray
+        assertEquals(listOf("full:download.example.com"), names.map { it.jsonPrimitive.content })
+    }
+
+    @ParameterizedTest
+    @CsvSource("reality-vision, raw", "reality-xhttp-mode, xhttp", "xhttp-extra, xhttp")
+    fun `vless probe and vpn preserve the same transport and optional fragment`(name: String, network: String) {
+        val profile = fixture(name)
+        val settings = CoreSettings(fakeDns = true, fingerprint = "firefox", fragment = name != "xhttp-extra")
+        val tunnel = build(profile, settings, 3)
+        val ping = Json.parseToJsonElement(PingBatch.outbounds(profile, settings).json!!).jsonObject
+        val proxy = outbound(tunnel, XrayConfig.PROXY_TAG)
+        assertEquals(network, proxy["streamSettings"]!!.jsonObject["network"]!!.jsonPrimitive.content)
+        assertEquals(proxy, outbound(ping, XrayConfig.PROXY_TAG))
+        if (settings.fragment) {
+            assertEquals(outbound(tunnel, XrayConfig.FRAGMENT_TAG), outbound(ping, XrayConfig.FRAGMENT_TAG))
+        }
+    }
+
+    private fun fixture(name: String) = server(File(System.getProperty("testdata"), "links/vless/$name.txt").readText())
+
+    private fun socketStrategy(outbound: JsonObject): String {
+        assertNull(outbound["settings"]?.jsonObject?.get("domainStrategy"), "устаревшее поле freedom больше не задаем")
+        return outbound["streamSettings"]!!.jsonObject["sockopt"]!!.jsonObject["domainStrategy"]!!.jsonPrimitive.content
     }
 
     private fun sniffing(config: JsonObject) =

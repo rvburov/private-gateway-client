@@ -62,6 +62,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -105,24 +107,18 @@ class GatewayVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val access by lazy { BlockedAccess(blockedSites, scope) { diagnostic -> journal.recordCore(diagnostic) } }
-    private val lock = Mutex()
     private var work: Job? = null
     private var tun: ParcelFileDescriptor? = null
     private var coreRunning = false
     private var dns: CoreDnsFollower? = null
     private var underlying: ConnectivityManager.NetworkCallback? = null
 
-    /** DNS сети под туннелем — последнее, что сообщил Android; ядру его передает [followNetwork] под замком. */
-    @Volatile
-    private var networkDns: List<String>? = null
+    private val physical = PhysicalNetworkState()
+    private val online: Boolean get() = physical.path.online
 
     /** Номер последнего запуска: остановка по старому не гасит службу, если после него пришел новый запуск. */
     @Volatile
     private var lastStart = 0
-
-    /** Служба уничтожена: подключение, которое шло в это время, снимает за собой туннель и ядро само. */
-    @Volatile
-    private var destroyed = false
 
     /** Настройки туннеля, с которыми он поднят; null — туннеля нет. */
     private val applied = MutableStateFlow<TunnelSettings?>(null)
@@ -133,25 +129,12 @@ class GatewayVpnService : VpnService() {
     @Volatile
     private var up: Up? = null
 
-    /** Наблюдение за связью и переподключение, пока защита включена. */
-    private var guard: Job? = null
-
     /** Возврат защиты после паузы для входа в Wi-Fi (решение 557); null — паузы нет. */
     private var resume: Job? = null
 
     @Volatile
     private var guardian: TunnelGuard? = null
 
-    /**
-     * Сеть под туннелем, о которой Android сообщил последней. Не сбрасывается с ядром: подписка на сеть ставится заново на
-     * каждую попытку, и Android сразу присылает текущую сеть — это не смена сети и не повод для попытки без паузы.
-     */
-    @Volatile
-    private var lastNetwork: Network? = null
-
-    /** Есть ли сеть под туннелем: Android сообщил, что лучшая сеть пропала, — «Нет сети», попытки ждут ее (TunnelGuard). */
-    @Volatile
-    private var online = true
     /** Только явная кнопка локального фильтра; не сохраняется и не включается автоматически после нового запуска. */
     private var localOnly = false
     @Volatile private var requestedFilter = false
@@ -213,18 +196,14 @@ class GatewayVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        destroyed = true
         subscriptionNetwork.clear()
         work?.cancel()
         stopGuard()
         unregisterReceiver(wake)
-        // establish() и запуск ядра не прерываются: если подключение держит замок, туннель и ядро снимет оно само.
-        if (lock.tryLock()) {
-            try {
-                stopCore()
-            } finally {
-                lock.unlock()
-            }
+        // Отмена во время проверки может освободить замок уже после onDestroy. Ставим очистку
+        // в очередь сразу, до отмены scope и до прихода следующего экземпляра службы.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { lock.withLock { stopCore() } }
         }
 
         if (monitor.status.value.state != TunnelState.Error) {
@@ -242,40 +221,49 @@ class GatewayVpnService : VpnService() {
         work?.cancel()
         stopGuard()
         work = scope.launch {
-            val health = TunnelHealth()
-            val connected = lock.withLock {
-                currentCoroutineContext().ensureActive()
-                localOnly = filter
-                // Без действующего входа в аккаунт сайта защита не поднимается ни одним путем: окно, плитка, уведомление,
-                // «Постоянная VPN» и перезапуск системой приходят сюда (решение 619). Вход проверяется и в конце: выход или
-                // отзыв, пришедший во время подключения, туннель не оставляет (решение 646).
-                val signedIn = account.allowed()
-                if (signedIn && !filter && !permitConnection(manual)) {
-                    stopCore()
-                    monitor.set(TunnelStatus())
-                    ServiceCompat.stopForeground(this@GatewayVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                    stopSelfResult(startId)
-                    return@withLock false
+            try {
+                connectAndWatch(startId, manual, filter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lock.withLock {
+                    currentCoroutineContext().ensureActive()
+                    journal.error("tunnel failed  " + e.javaClass.simpleName)
+                    fail(TunnelErrors.CORE_FAILED, startId)
                 }
-                if (signedIn && filter) settings.requireManualConnection()
-                val error = if (!signedIn) refused() else attempt(0) ?: verify(health) ?: signedOutMeanwhile()
-                if (destroyed) {
-                    stopCore()
-                    monitor.set(if (error != null) TunnelStatus(state = TunnelState.Error, error = error) else TunnelStatus())
-                    false
-                } else if (error != null) {
-                    fail(error, startId)
-                    false
-                } else {
-                    showProtected()
-                    true
-                }
-            }
-
-            if (connected && !localOnly) {
-                startGuard(health)
             }
         }
+    }
+
+    private suspend fun connectAndWatch(startId: Int, manual: Boolean, filter: Boolean) {
+        val health = TunnelHealth()
+        val connectedId = lock.withLock {
+            currentCoroutineContext().ensureActive()
+            localOnly = filter
+            // Без действующего входа в аккаунт сайта защита не поднимается ни одним путем: окно, плитка, уведомление,
+            // «Постоянная VPN» и перезапуск системой приходят сюда (решение 619). Вход проверяется и в конце: выход или
+            // отзыв, пришедший во время подключения, туннель не оставляет (решение 646).
+            val signedIn = account.allowed()
+            if (signedIn && !filter && !permitConnection(manual)) {
+                stopCore()
+                monitor.set(TunnelStatus())
+                ServiceCompat.stopForeground(this@GatewayVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelfResult(startId)
+                return@withLock null
+            }
+            if (signedIn && filter) settings.requireManualConnection()
+            val error = if (!signedIn) refused() else attempt(0) ?: verify(health) ?: signedOutMeanwhile()
+            currentCoroutineContext().ensureActive()
+            if (error != null) {
+                fail(error, startId)
+                null
+            } else {
+                showProtected()
+                up?.id?.takeUnless { filter }
+            }
+        }
+
+        if (connectedId != null) runGuard(health, connectedId)
     }
 
     private suspend fun permitConnection(manual: Boolean): Boolean = try {
@@ -310,8 +298,8 @@ class GatewayVpnService : VpnService() {
     }
 
     /** Подключение (0) или попытка переподключения [number] под замком: удалось — null, иначе код ошибки. */
-    private suspend fun attempt(number: Int): String? = try {
-        start(number)
+    private suspend fun attempt(number: Int, serverId: String? = null): String? = try {
+        start(number, serverId)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -337,20 +325,23 @@ class GatewayVpnService : VpnService() {
             probeTimeoutMs = timeout,
             clock = SystemClock::elapsedRealtime,
             report = { probe -> if (probe.answered) journal.info(probe.line()) else journal.warning(probe.line()) },
-        ) { probeTunnel(health, timeout) }
+        ) { probeTunnel(health, timeout, physical.path.also { followNetwork(it) }) }
         if (answered) {
             return null
         }
 
         journal.error("no answer through the tunnel before protected")
+        if (!online) return TunnelErrors.NETWORK_UNAVAILABLE
         noteServerTcp(up?.id)
         return TunnelErrors.SERVER_NOT_RESPONDING
     }
 
-    private suspend fun probeTunnel(health: TunnelHealth, timeout: Long): TunnelProbeResult {
-        val routing = applied.value?.routing ?: return TunnelProbeResult("VpnNotReady")
-        return health.probe(routing, timeout) { target ->
-            subscriptionNetwork.probe(target, timeout.toInt())
+    private suspend fun probeTunnel(health: TunnelHealth, timeout: Long, path: PhysicalNetworkState.Path): TunnelProbeResult {
+        val tunnel = applied.value ?: return TunnelProbeResult("VpnNotReady")
+        if (!physical.valid(path)) return TunnelProbeResult("NetworkChanged")
+        return health.probe(tunnel.routing, timeout, tunnel.recognizesDomains) { target ->
+            val result = subscriptionNetwork.probe(target, timeout.toInt())
+            if (physical.valid(path)) result else TunnelProbeResult("NetworkChanged")
         }
     }
 
@@ -361,8 +352,14 @@ class GatewayVpnService : VpnService() {
      */
     private suspend fun noteServerTcp(id: String?) {
         if (id == null) return
-        val server = servers.load(id) ?: return
-        journal.warning(withContext(Dispatchers.IO) { ServerTcp.verdict(this@GatewayVpnService, server) })
+        try {
+            val server = servers.load(id) ?: return
+            journal.warning(withContext(Dispatchers.IO) { ServerTcp.verdict(this@GatewayVpnService, server) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            journal.warning("server tcp unavailable  " + e.javaClass.simpleName)
+        }
     }
 
     /** Под замком: защита не включилась или переподключение сдалось — «Ошибка» с кодом, ядра и карты нет. */
@@ -400,15 +397,19 @@ class GatewayVpnService : VpnService() {
      * «Переподключение», при отказе — «Ошибка» с кодом. Сеть сменилась ([watchNetwork]) или телефон проснулся — сразу.
      * Ответа сервера проба ждет «Таймаут подключения» («Подключение и ядро»): новый срок — со следующей пробы.
      */
-    private fun startGuard(health: TunnelHealth) {
+    private suspend fun runGuard(health: TunnelHealth, serverId: String) {
         val guardian = TunnelGuard(
             clock = SystemClock::elapsedRealtime,
             policy = { settings.reconnect.first() },
             probe = {
-                probeTunnel(health, settings.tunnel.first().connection.probeTimeoutMs).answered
+                val timeout = settings.tunnel.first().connection.probeTimeoutMs
+                val path = lock.withLock { physical.path.also { followNetwork(it) } }
+                val result = probeTunnel(health, timeout, path)
+                if (!result.answered) journal.warning("guard probe failed  " + result.failure)
+                result.answered
             },
             // Переподключение — тоже подключение: без входа туннель не поднимается, страж сдается с «Нет доступа».
-            restart = { number -> lock.withLock { signedOutMeanwhile() ?: attempt(number) } },
+            restart = { number -> lock.withLock { signedOutMeanwhile() ?: attempt(number, serverId) } },
             online = { online },
             events = object : GuardEvents {
                 override suspend fun reconnecting(attempt: Int) {
@@ -416,41 +417,54 @@ class GatewayVpnService : VpnService() {
                     monitor.update { it.copy(state = TunnelState.Reconnecting, since = null, attempt = attempt) }
                     foreground(notification(getString(R.string.status_reconnecting_title), up?.name))
                     // Первый обрыв — проба сервера мимо туннеля в журнал, не задерживая переподключение.
-                    if (attempt == 1) {
+                    if (attempt == 1 && online) {
                         val id = up?.id
                         scope.launch { noteServerTcp(id) }
                     }
                 }
 
                 override suspend fun protectedAgain() {
-                    lock.withLock { showProtected() }
+                    lock.withLock {
+                        currentCoroutineContext().ensureActive()
+                        val refused = signedOutMeanwhile()
+                        if (refused != null) {
+                            fail(refused, lastStart)
+                            throw CancellationException("Account access revoked")
+                        }
+                        showProtected()
+                    }
                 }
 
                 override suspend fun gaveUp(error: String) {
                     Log.w(TAG, "reconnect: $error")
-                    lock.withLock { fail(error, lastStart) }
+                    lock.withLock {
+                        currentCoroutineContext().ensureActive()
+                        fail(error, lastStart)
+                    }
                 }
             },
         )
-        this.guardian = guardian
-        guard = scope.launch { guardian.run() }
+        // Наблюдение принадлежит той же команде, что и запуск. Отмена не оставляет отдельную задачу.
+        lock.withLock {
+            currentCoroutineContext().ensureActive()
+            this.guardian = guardian
+        }
+        guardian.run()
     }
 
     private fun stopGuard() {
-        guard?.cancel()
-        guard = null
         guardian = null
     }
 
     /** Поднять туннель и ядро; [attempt] — номер попытки переподключения (0 — подключение). Удалось — null, иначе код ошибки. */
-    private suspend fun start(attempt: Int): String? {
+    private suspend fun start(attempt: Int, serverId: String?): String? {
         if (attempt == 0) {
             journal.info("connect  mode=vpn")
         } else {
             journal.info("reconnect  attempt=$attempt")
         }
 
-        val id = if (localOnly) "local-site-filter" else settings.selectedServerId.first() ?: return TunnelErrors.NO_SERVER
+        val id = if (localOnly) "local-site-filter" else serverId ?: settings.selectedServerId.first() ?: return TunnelErrors.NO_SERVER
         if (attempt == 0) {
             monitor.set(TunnelStatus(state = TunnelState.Connecting, serverId = id))
         }
@@ -465,7 +479,10 @@ class GatewayVpnService : VpnService() {
         val plan = tunnel.plan()
 
         // DNS сети — до туннеля: потом сеть по умолчанию — уже он сам. Дальше DNS ведет слежение за сетью.
-        val follower = CoreDnsFollower(activeNetworkDns())
+        val network = ServerTcp.underlying(this)
+        val initialDns = network?.let { getSystemService(ConnectivityManager::class.java)?.getLinkProperties(it) }
+            ?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
+        val follower = CoreDnsFollower(initialDns)
         val builder = Builder()
             .setSession(getString(R.string.app_title))
             .setMtu(plan.mtu)
@@ -521,9 +538,10 @@ class GatewayVpnService : VpnService() {
 
         dns = follower
         applied.value = tunnel
+        physical.seed(network?.networkHandle, initialDns)
         watchNetwork()
         // «Только через VPN» не получает этот вход: здесь выход прямой, хотя Android показывает свою карту VPN.
-        if (!localOnly) subscriptionNetwork.established(networksBefore, plan, proxy, SubscriptionProxy.hasPrivateDns(server.protocol, core))
+        if (!localOnly) subscriptionNetwork.established(networksBefore, plan, proxy, SubscriptionProxy.hasPrivateDns(server.protocol, core), tunnel.routing, tunnel.recognizesDomains)
         up = Up(id, name, ServerFacts.isEncrypted(server.protocol, server.security.kind))
         return null
     }
@@ -546,7 +564,7 @@ class GatewayVpnService : VpnService() {
         resume = null
         work?.cancel()
         stopGuard()
-        scope.launch {
+        work = scope.launch {
             lock.withLock {
                 monitor.update { it.copy(state = TunnelState.Stopping) }
                 stopCore()
@@ -639,24 +657,26 @@ class GatewayVpnService : VpnService() {
     /** Ядро — до карты: ядро читает свою копию дескриптора, а карту закрывает только приложение. */
     private fun stopCore() {
         subscriptionNetwork.clear()
+        physical.observe(null)
         underlying?.let { callback -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) } }
         underlying = null
         applied.value = null
         dns = null
-        networkDns = null
         if (coreRunning) {
-            engine.stop()
             coreRunning = false
+            cleanup("core") { engine.stop() }
         }
-
-        access.close()
-
-        tun?.close()
+        cleanup("access") { access.close() }
+        cleanup("tun") { tun?.close() }
         tun = null
     }
 
-    private fun activeNetworkDns(): List<String> {
-        return SystemNetworkDns(this).current()
+    private inline fun cleanup(part: String, release: () -> Unit) {
+        try {
+            release()
+        } catch (e: Exception) {
+            journal.warning("stop $part failed  " + e.javaClass.simpleName)
+        }
     }
 
     /**
@@ -670,37 +690,56 @@ class GatewayVpnService : VpnService() {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
-            // С Android 8 за onAvailable всегда идет onLinkPropertiesChanged: новая сеть приходит сюда же.
+            private var switched = false
+
+            override fun onAvailable(network: Network) {
+                switched = physical.available(this, network.networkHandle)
+            }
+
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                networkDns = linkProperties.dnsServers.mapNotNull { it.hostAddress }
-                // Сеть вернулась — «Нет сети» снимается, попытка переподключения — сразу.
-                if (!online) {
-                    online = true
+                val previous = physical.path
+                val path = physical.properties(this, network.networkHandle, linkProperties.dnsServers.mapNotNull { it.hostAddress }) ?: return
+                val changed = switched
+                switched = false
+                val restored = !previous.online
+                if (restored) {
                     journal.info("network back")
                     monitor.update { it.copy(offline = false) }
-                    guardian?.nudge()
                 }
-                scope.launch { lock.withLock { followNetwork() } }
-                // Сеть сменилась (Wi-Fi ↔ мобильная) — проба связи сразу; во время переподключения — попытка сразу.
-                val previous = lastNetwork
-                lastNetwork = network
-                if (previous != null && previous != network) {
+                if (changed) {
                     journal.info("network changed")
                     account.checkNow()
+                }
+                val check = changed || restored || previous.dns != null && path !== previous
+                val owner = this
+                scope.launch {
+                    // Проба не должна обгонять обновление DNS. Поздний повтор работает только со своей картой.
+                    for (pause in listOf(0L, 1_000L, 3_000L)) {
+                        if (pause > 0) delay(pause)
+                        val applied = lock.withLock {
+                            if (underlying !== owner || !physical.valid(path)) return@launch
+                            followNetwork(path)
+                        }
+                        if (applied) {
+                            if (check) guardian?.nudge()
+                            return@launch
+                        }
+                    }
                     guardian?.nudge()
                 }
             }
 
-            // Лучшая сеть пропала, а замены Android не дал (иначе пришла бы новая сеть) — «Нет сети».
             override fun onLost(network: Network) {
-                if (network == lastNetwork) {
-                    online = false
+                if (physical.lost(this, network.networkHandle)) {
                     journal.info("network lost")
                     monitor.update { it.copy(offline = true) }
+                    guardian?.nudge()
                 }
             }
         }
 
+        physical.observe(callback)
+        underlying = callback
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 connectivity.registerBestMatchingNetworkCallback(request, callback, Handler(Looper.getMainLooper()))
@@ -708,21 +747,23 @@ class GatewayVpnService : VpnService() {
                 // До Android 12 лучшую подходящую сеть дает запрос сети: ее же Android делает сетью по умолчанию.
                 connectivity.requestNetwork(request, callback)
             }
-
-            underlying = callback
         } catch (e: RuntimeException) {
+            underlying = null
+            physical.observe(null)
             Log.w(TAG, "network callback: " + e.javaClass.simpleName)
             journal.warning("network callback refused  " + e.javaClass.simpleName)
         }
     }
 
-    /** Под замком: DNS последней сети — ядру, если он изменился. */
-    private fun followNetwork() {
-        val follower = dns ?: return
-        val endpoint = networkDns?.let { follower.network(it) } ?: return
-        engine.changeDns(endpoint)?.let {
-            Log.w(TAG, "core dns update failed")
-            journal.warning("core dns change failed")
+    /** Под замком. Во время начальной проверки он уже занят, поэтому обновляем DNS и перед каждой пробой. */
+    private fun followNetwork(path: PhysicalNetworkState.Path): Boolean {
+        val follower = dns ?: return true
+        val servers = path.dns ?: return true
+        if (!physical.valid(path)) return false
+        return follower.update(servers) { endpoint ->
+            val changed = engine.changeDns(endpoint) == null
+            if (!changed) journal.warning("core dns change failed")
+            changed
         }
     }
 
@@ -779,6 +820,8 @@ class GatewayVpnService : VpnService() {
     )
 
     companion object {
+        // Xray и привязка к VPN общие на процесс. Новый экземпляр ждет завершения предыдущего.
+        private val lock = Mutex()
         private const val TAG = "PrivateGateway"
         private const val NOTIFICATION_ID = 1
         private const val SETTINGS_QUIET_MS = 700L

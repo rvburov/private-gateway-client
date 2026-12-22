@@ -44,6 +44,20 @@ public sealed class CoreProcessStopTests
     }
 
     [Fact]
+    public void A_partial_tree_failure_stays_recoverable_and_must_not_hide_a_live_core()
+    {
+        var error = new AggregateException(new Win32Exception(5));
+        Should.Throw<IOException>(() => KillForStop(() => false, () => throw error)).InnerException.ShouldBeSameAs(error);
+        var exited = false;
+        KillForStop(() => exited, () =>
+        {
+            exited = true;
+            throw error;
+        });
+        exited.ShouldBeTrue();
+    }
+
+    [Fact]
     public void An_already_exited_process_does_not_need_another_kill() =>
         KillForStop(() => true, () => throw new InvalidOperationException("Kill must not be called"));
 }

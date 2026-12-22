@@ -9,6 +9,9 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Process
+import com.privategateway.client.core.settings.RoutingSettings
+import com.privategateway.client.core.subscriptions.DownloadFailure
+import com.privategateway.client.core.subscriptions.SubscriptionDownloadException
 import com.privategateway.client.core.subscriptions.SubscriptionRequest
 import com.privategateway.client.core.vpn.StartCheck
 import com.privategateway.client.core.vpn.TunPlan
@@ -17,8 +20,6 @@ import com.privategateway.client.core.vpn.TunnelProbeResult
 import com.privategateway.client.core.vpn.VpnNetworkIdentity
 import com.privategateway.client.core.vpn.VpnNetworkSelection
 import com.privategateway.client.core.xray.SubscriptionProxy
-import com.privategateway.client.core.subscriptions.SubscriptionDownloadException
-import com.privategateway.client.core.subscriptions.DownloadFailure
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import java.net.InetAddress
@@ -39,7 +40,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 class OwnVpnNetwork @Inject constructor(@param:ApplicationContext private val context: Context) {
     private val manager get() = context.getSystemService(ConnectivityManager::class.java)
     private val lock = Any()
-    private val current = MutableStateFlow<Network?>(null)
+    // Ссылка на подтверждение отличает даже два появления той же карты после отзыва или потери.
+    private class Route(val network: Network, val name: String, val selection: VpnNetworkSelection, val routing: RoutingSettings, val recognizesDomains: Boolean)
+    private class Candidate(var capabilities: NetworkCapabilities? = null, var properties: LinkProperties? = null)
+
+    private val current = MutableStateFlow<Route?>(null)
     private var generation = 0L
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var proxy: SubscriptionProxy? = null
@@ -52,41 +57,66 @@ class OwnVpnNetwork @Inject constructor(@param:ApplicationContext private val co
     @Suppress("DEPRECATION")
     private fun snapshotNetworks(): Array<Network> = manager.allNetworks
 
-    fun beforeEstablish(): Before = synchronized(lock) {
-        Before(snapshotNetworks().map { it.networkHandle }.toSet(), current.value?.networkHandle)
+    fun beforeEstablish(): Before {
+        val networks = snapshotNetworks().map { it.networkHandle }.toSet()
+        return Before(networks, current.value?.takeIf(::active)?.network?.networkHandle)
     }
 
-    fun established(before: Before, plan: TunPlan, endpoint: SubscriptionProxy, hasPrivateDns: Boolean) {
-        synchronized(lock) { proxy = endpoint; privateDns = hasPrivateDns }
-        val selection = VpnNetworkSelection(before.networks, before.previousOwn, Process.myUid(), plan.addresses.map { InetAddress.getByName(it.address).hostAddress.orEmpty().substringBefore('%') }.toSet())
+    fun established(before: Before, plan: TunPlan, endpoint: SubscriptionProxy, hasPrivateDns: Boolean, routing: RoutingSettings, recognizesDomains: Boolean) {
         val expectedGeneration = synchronized(lock) { generation }
+        val applied = routing.copy(apps = routing.apps.toList(), rules = routing.rules.toList())
+        val addresses = plan.addresses.map { InetAddress.getByName(it.address).hostAddress.orEmpty().substringBefore('%') }.toSet()
+        val selection = VpnNetworkSelection(before.networks, before.previousOwn, Process.myUid(), addresses)
         val listener = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = consider(network)
+            // Android присылает свойства следом за onAvailable, включая уже существующие сети.
+            // Синхронный запрос к менеджеру внутри callback может вернуть данные другой стадии передачи карты.
+            private val candidates = mutableMapOf<Network, Candidate>()
+            private var newNetworkSeen = false
 
-            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = consider(network)
+            override fun onAvailable(network: Network) {
+                candidates[network] = Candidate()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                val candidate = candidates[network] ?: return
+                candidate.capabilities = capabilities
+                consider(network, candidate)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                val candidate = candidates[network] ?: return
+                candidate.properties = properties
+                consider(network, candidate)
+            }
 
             override fun onLost(network: Network) {
+                candidates.remove(network)
                 synchronized(lock) {
-                    if (expectedGeneration == generation && current.value == network) {
-                        current.value = null
-                        requests.toList().forEach { it.cancel() }
-                    }
+                    if (expectedGeneration == generation && current.value?.network == network) replace(null)
                 }
             }
 
-            private fun consider(network: Network) {
-                val capabilities = manager.getNetworkCapabilities(network) ?: return
-                val properties = manager.getLinkProperties(network) ?: return
-                val facts = VpnNetworkIdentity(
-                    network.networkHandle,
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) capabilities.ownerUid else null,
-                    properties.interfaceName,
-                    properties.linkAddresses.map { it.address.hostAddress.orEmpty().substringBefore('%') }.toSet(),
-                )
-                if (selection.accepts(facts, VpnService.prepare(context) == null)) {
-                    synchronized(lock) {
-                        if (expectedGeneration == generation) current.value = network
+            private fun consider(network: Network, candidate: Candidate) {
+                val capabilities = candidate.capabilities ?: return
+                val properties = candidate.properties ?: return
+                val name = confirmedInterface(selection, network, capabilities, properties)
+                synchronized(lock) {
+                    if (expectedGeneration != generation) return
+                    val active = current.value
+                    if (name == null) {
+                        if (active?.network == network) replace(null)
+                        return
+                    }
+                    // При передаче карты у старой и новой сети может совпадать UID владельца.
+                    // После появления новой поздние события старой больше ее не подменяют.
+                    if (network.networkHandle in before.networks) {
+                        if (newNetworkSeen) return
+                    } else {
+                        newNetworkSeen = true
+                    }
+                    if (active != null && active.network != network) candidates.remove(active.network)
+                    if (active == null || active.network != network || active.name != name) {
+                        replace(Route(network, name, selection, applied, recognizesDomains))
                     }
                 }
             }
@@ -96,26 +126,78 @@ class OwnVpnNetwork @Inject constructor(@param:ApplicationContext private val co
         // clear не должен успеть снять еще не зарегистрированный callback и оставить его висеть после уничтожения службы.
         synchronized(lock) {
             if (expectedGeneration != generation) return
-            callback = listener
             manager.registerNetworkCallback(request, listener)
+            callback = listener
+            proxy = endpoint
+            privateDns = hasPrivateDns
         }
-        // Сообщения приходят асинхронно; уже появившуюся карту тоже проверяем через те же правила.
-        snapshotNetworks().forEach { network ->
-            manager.getLinkProperties(network)?.let { listener.onLinkPropertiesChanged(network, it) }
+    }
+
+    // Под lock. Смена владельца, интерфейса и адресов так же важна, как onLost.
+    private fun replace(next: Route?) {
+        val previous = requests.toList()
+        requests.clear()
+        current.value = next
+        previous.forEach { it.cancel() }
+    }
+
+    private fun confirmedInterface(
+        selection: VpnNetworkSelection,
+        network: Network,
+        capabilities: NetworkCapabilities,
+        properties: LinkProperties,
+    ): String? {
+        val facts = VpnNetworkIdentity(
+            network.networkHandle,
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) capabilities.ownerUid else null,
+            properties.interfaceName,
+            properties.linkAddresses.map { it.address.hostAddress.orEmpty().substringBefore('%') }.toSet(),
+        )
+        val prepared = try {
+            VpnService.prepare(context) == null
+        } catch (_: RuntimeException) {
+            false
         }
+        return facts.interfaceName.takeIf { selection.accepts(facts, prepared) }
+    }
+
+    // Событие отзыва может еще ждать в очереди. Сверяем с ОС и саму карту, и то, что она не сменилась за время запроса.
+    private fun active(route: Route): Boolean {
+        if (current.value !== route) return false
+        val name = try {
+            val capabilities = manager.getNetworkCapabilities(route.network) ?: return false
+            val properties = manager.getLinkProperties(route.network) ?: return false
+            confirmedInterface(route.selection, route.network, capabilities, properties)
+        } catch (_: RuntimeException) {
+            return false
+        }
+        return name == route.name && current.value === route
     }
 
     fun clear() {
         val previous = synchronized(lock) {
             generation++
-            current.value = null
             proxy = null
             privateDns = false
-            requests.toList().forEach { it.cancel() }
-            requests.clear()
+            replace(null)
             callback.also { callback = null }
         }
         previous?.let { runCatching { manager.unregisterNetworkCallback(it) } }
+    }
+
+    internal class DelayNetwork(
+        val routing: RoutingSettings,
+        val recognizesDomains: Boolean,
+        val sockets: SocketFactory,
+        val resolve: (String) -> InetAddress,
+        val active: () -> Boolean,
+    )
+
+    /** DNS и все сокеты одной серии замеров принадлежат одной подтвержденной карте. */
+    internal fun captureDelay(): DelayNetwork? {
+        val route = current.value?.takeIf(::active) ?: return null
+        return DelayNetwork(route.routing, route.recognizesDomains, route.network.socketFactory, route.network::getByName) { active(route) }
     }
 
     class Captured(val proxy: SubscriptionProxy, val sockets: SocketFactory, val valid: () -> Unit)
@@ -123,12 +205,11 @@ class OwnVpnNetwork @Inject constructor(@param:ApplicationContext private val co
     /** Проба только на нашей карте этого запуска. Ответ из обычной сети телефона не подтверждает работу туннеля. */
     suspend fun probe(target: String, timeoutMs: Int): TunnelProbeResult {
         val expectedGeneration = synchronized(lock) { generation }
-        val network = withTimeoutOrNull(StartCheck.NETWORK_WAIT_MS) { current.filterNotNull().first() }
+        val route = withTimeoutOrNull(StartCheck.NETWORK_WAIT_MS) { current.filterNotNull().first() }
             ?: return TunnelProbeResult("VpnNotReady")
-        fun active() = synchronized(lock) { generation == expectedGeneration && current.value == network }
-        if (!active()) return TunnelProbeResult("VpnChanged")
-        val result = TunnelProbe.probe(target, timeoutMs) { network.openConnection(it, Proxy.NO_PROXY) }
-        return if (active()) result else TunnelProbeResult("VpnChanged")
+        if (synchronized(lock) { generation != expectedGeneration } || !active(route)) return TunnelProbeResult("VpnChanged")
+        val result = TunnelProbe.probe(target, timeoutMs) { route.network.openConnection(it, Proxy.NO_PROXY) }
+        return if (active(route)) result else TunnelProbeResult("VpnChanged")
     }
 
     /** Дождаться регистрации нашей карты. Ни чужая, ни прежняя неизвестная VPN запасным путем не становятся. */
@@ -137,19 +218,17 @@ class OwnVpnNetwork @Inject constructor(@param:ApplicationContext private val co
             if (privateDns) throw SubscriptionDownloadException(DownloadFailure.PrivateDns)
             generation
         }
-        val network = withTimeoutOrNull(5_000) { current.filterNotNull().first() } ?: throw IOException("Сеть VPN не готова")
+        val route = withTimeoutOrNull(5_000) { current.filterNotNull().first() } ?: throw IOException("Сеть VPN не готова")
+        if (!active(route)) throw IOException("Сеть VPN изменилась")
         val endpoint = synchronized(lock) {
-            if (expectedGeneration != generation || current.value != network) throw IOException("Сеть VPN изменилась")
+            if (expectedGeneration != generation || current.value !== route) throw IOException("Сеть VPN изменилась")
             if (privateDns) throw SubscriptionDownloadException(DownloadFailure.PrivateDns)
+            val ready = proxy ?: throw IOException("Вход подписок не готов")
             requests.add(request)
-            proxy ?: throw IOException("Вход подписок не готов")
+            ready
         }
-        return Captured(endpoint, network.socketFactory) {
-            synchronized(lock) {
-                if (expectedGeneration != generation || current.value != network || VpnService.prepare(context) != null) {
-                    throw IOException("Сеть VPN изменилась")
-                }
-            }
+        return Captured(endpoint, route.network.socketFactory) {
+            if (!active(route)) throw IOException("Сеть VPN изменилась")
         }
     }
 

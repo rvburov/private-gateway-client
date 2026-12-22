@@ -46,8 +46,27 @@ class ReferenceConfigTest {
         ),
     )
 
+    /** С FakeDNS запрос к реальному DNS в локальной сети не должен требовать разрешения имени самого DNS. */
+    private val fakeWithLan = everything.copy(dns = "192.168.1.53", fakeDns = true)
+
     /** «Информация» — третий уровень журнала: его имя ядро тоже должно принять. */
     private val info = CoreSettings(logLevel = CoreLogLevel.Info, fragment = true)
+
+    @TestFactory
+    fun `xray accepts local filtering with a numeric resolver when other sites are blocked`() =
+        listOf(false, true).flatMap { ipv6 ->
+            listOf(false, true).map { fakeDns ->
+                val name = "локальный фильтр, IPv6=$ipv6, FakeDNS=$fakeDns"
+                DynamicTest.dynamicTest(name) {
+                    val xray = xray()
+                    val anchor = requireNotNull(LinkParser.parse(testData.resolve("links/vless/reality-vision.txt").readText()).server)
+                    val settings = CoreSettings(ipv6 = ipv6, fakeDns = fakeDns, allowLan = true, blockOthers = true)
+                    accepted(xray, XrayConfig.build(anchor, settings, tunFd = 42, localOnly = true).json!!, name)
+                    val byIp = settings.copy(rules = listOf(SiteRule("1.1.1.1", RuleAction.Proxy)))
+                    accepted(xray, XrayConfig.build(anchor, byIp, tunFd = 42).json!!, name)
+                }
+            }
+        }
 
     @TestFactory
     fun `xray of libXray accepts the config of each reference link`() = fixtures().map { (fixture, link) ->
@@ -64,6 +83,7 @@ class ReferenceConfigTest {
 
             accepted(xray, tunnel.json!!, "$fixture, туннель")
             accepted(xray, XrayConfig.build(server, everything, tunFd = 42).json!!, "$fixture, туннель, все включено")
+            accepted(xray, XrayConfig.build(server, fakeWithLan, tunFd = 42).json!!, "$fixture, FakeDNS и локальная сеть")
             accepted(xray, XrayConfig.build(server, everything, tunFd = 42, SubscriptionProxy(19999, "test-user", "test-password")).json!!, "$fixture, вход подписок")
             accepted(xray, PingBatch.outbounds(server, CoreSettings()).json!!, "$fixture, замер задержки")
             accepted(xray, PingBatch.outbounds(server, everything).json!!, "$fixture, замер задержки, все включено")

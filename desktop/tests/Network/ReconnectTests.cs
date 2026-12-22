@@ -461,7 +461,7 @@ public sealed partial class ReconnectTests
         public static async Task<ProxyRig> CreateAsync(ReconnectTiming? timing = null, INetworkEvents? network = null, IRouteTable? routes = null,
             (ISystemProxy Proxy, string Backup)? systemProxy = null, Func<ServerProbe, CancellationToken, Task<bool>>? probe = null,
             Func<IReadOnlyList<RunningProcess>>? processes = null, TimeSpan? othersWatch = null,
-            Func<NetworkInfo>? currentNetwork = null, TimeProvider? time = null)
+            Func<NetworkInfo>? currentNetwork = null, TimeProvider? time = null, Uri? target = null)
         {
             Assert.SkipWhen(XrayKit.Xray is null, "нет сборки Xray — scripts/get-xray.sh");
             var site = new LocalSite("проверка");
@@ -477,6 +477,7 @@ public sealed partial class ReconnectTests
                     Network = network,
                     Routes = routes,
                     Probe = probe ?? o.Probe,
+                    LatencyTarget = target ?? o.LatencyTarget,
                     Processes = processes,
                     OtherClientsWatch = othersWatch,
                     CurrentNetwork = currentNetwork,

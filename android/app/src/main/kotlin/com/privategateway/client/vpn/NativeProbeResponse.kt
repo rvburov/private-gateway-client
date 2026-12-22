@@ -10,21 +10,32 @@ internal object NativeProbeResponse {
     fun safe(raw: String?): String? = runCatching {
         if (raw == null || raw.length > LatencyProbeService.MAX_REQUEST) return null
         val source = JSONObject(raw)
-        val success = source.optBoolean("success", false)
+        val failure = source.failure()
+        val success = source.opt("success") == true && failure == null
         val result = JSONObject().put("success", success)
-        if (!success) return result.put("error", reason(source.optString("error"))).toString()
+        if (!success) return result.put("error", failure ?: reason(null)).toString()
         val rows = source.optJSONObject("data")?.optJSONArray("results") ?: return null
         if (rows.length() > PingBatch.MAX_CONFIGS) return null
         val results = JSONArray()
         repeat(rows.length()) { index ->
             val row = rows.optJSONObject(index) ?: return null
-            val value = JSONObject().put("success", row.optBoolean("success", false))
-            (row.opt("delay") as? Number)?.let { value.put("delay", it.toLong()) }
-            if (row.has("error") && !row.isNull("error")) value.put("error", reason(row.optString("error")))
+            val error = row.failure()
+            // optBoolean принимает строку "true", а Number.toLong() обрезает дробь. Принимаем только формат libXray.
+            val value = JSONObject().put("success", row.opt("success") == true && error == null)
+            when (val delay = row.opt("delay")) {
+                is Long, is Int -> value.put("delay", delay)
+            }
+            if (error != null) value.put("error", error)
             results.put(value)
         }
         result.put("data", JSONObject().put("results", results)).toString()
     }.getOrNull()
+
+    private fun JSONObject.failure(): String? {
+        if (isNull("error")) return null
+        val error = opt("error") as? String ?: return reason(null)
+        return error.takeIf { it.isNotBlank() }?.let(::reason)
+    }
 
     private fun reason(raw: String?): String = when (LatencyReason.of(raw)) {
         LatencyReason.Timeout -> "timeout"

@@ -2,10 +2,15 @@ package com.privategateway.client.vpn
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import java.io.FileDescriptor
 import com.privategateway.client.core.text.SecretMasker
 import com.privategateway.client.core.servers.TransportParameterRules
+import com.privategateway.client.core.servers.Latency
+import com.privategateway.client.core.servers.LatencyFailure
+import com.privategateway.client.core.settings.TunnelSettings
+import com.privategateway.client.core.vpn.TunnelHealth
 import com.privategateway.client.core.vpn.CoreDns
 import com.privategateway.client.core.vpn.TunnelState
 import com.privategateway.client.core.vpn.TunnelStatus
@@ -21,9 +26,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
@@ -49,20 +55,25 @@ class SystemNetworkDns @Inject constructor(@param:ApplicationContext private val
         return properties.dnsServers.mapNotNull { it.hostAddress }
     }
 
-    override fun identity(): String {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return "none"
-        val network = ServerTcp.underlying(context) ?: return "none"
+    override fun identity(): String = ServerTcp.underlying(context)?.let(::identity) ?: NO_NETWORK
+
+    private fun identity(network: Network): String {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return NO_NETWORK
         val properties = connectivity.getLinkProperties(network)
         return "$network:${properties?.interfaceName}:${properties?.dnsServers}:${properties?.linkAddresses}"
     }
 
     /** После protect сокет привязывается к той же физической сети, чей DNS и идентичность указаны в замере. */
-    fun bind(socket: FileDescriptor): Boolean = runCatching {
+    fun bind(socket: FileDescriptor, expected: String): Boolean = runCatching {
         val network = ServerTcp.underlying(context) ?: return false
+        if (identity(network) != expected) return false
         network.bindSocket(socket)
-        true
+        identity() == expected
     }.getOrDefault(false)
 
+    internal companion object {
+        const val NO_NETWORK = "none"
+    }
 }
 
 /**
@@ -92,6 +103,11 @@ class LatencyMeter @Inject constructor(
     private val monitor: TunnelMonitor,
     private val network: NetworkDns,
 ) {
+    private class PhysicalPath(val identity: String, val revision: Long) {
+        val key = "$revision:$identity"
+    }
+
+    private var observed: PhysicalPath? = null
     private val running = Mutex()
     private val state = MutableStateFlow(false)
     private val workers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -100,14 +116,29 @@ class LatencyMeter @Inject constructor(
 
     init {
         workers.launch {
-            monitor.status.map { connectionIdentity(it) }.distinctUntilChanged().collect {
-                servers.markLatencyStale(connectionId = it)
-            }
+            // Статистика трафика не должна заново разбирать и сортировать правила маршрутизации.
+            monitor.status.distinctUntilChangedBy(::sessionIdentity)
+                .combine(settings.tunnel.distinctUntilChanged()) { status, tunnel -> connectionIdentity(status, tunnel) }
+                .distinctUntilChanged().collect { servers.markLatencyStale(connectionId = it) }
         }
     }
 
     /** Сообщение Android о смене сети: без фонового опроса и без запуска новых сетевых проб. */
-    fun networkChanged() = servers.markLatencyStale(networkId = network.identity())
+    fun networkChanged() {
+        physicalPath()
+    }
+
+    // За одну порцию телефон может успеть вернуться в ту же сеть. Старые пробы в ней уже недействительны.
+    @Synchronized
+    private fun physicalPath(): PhysicalPath {
+        val identity = network.identity()
+        val before = observed
+        if (before != null && before.identity == identity) return before
+        val path = PhysicalPath(identity, (before?.revision ?: 0L) + 1)
+        observed = path
+        servers.markLatencyStale(networkId = path.key)
+        return path
+    }
 
     /** Идет ли замер — для кнопки «Обновить». */
     val measuring: StateFlow<Boolean> = state.asStateFlow()
@@ -115,7 +146,7 @@ class LatencyMeter @Inject constructor(
     suspend fun measure(): MeasureResult {
         val unchanged = monitor.trackSession()
         val session = monitor.status.value
-        val networkId = network.identity()
+        val path = physicalPath()
         if (!stable(session)) {
             return MeasureResult.Busy
         }
@@ -134,25 +165,40 @@ class LatencyMeter @Inject constructor(
             val sensitive = targets.flatMap { TransportParameterRules.sensitiveExtraValues(it.server) }
             val definitions = targets.associate { it.id to it.server }
             val tunnel = settings.tunnel.first()
-            val plan = PingBatch.plan(targets, tunnel.core(), timeoutSeconds = (tunnel.connection.probeTimeoutMs / 1000).toInt().coerceIn(5, 30))
+            val timeout = (tunnel.connection.probeTimeoutMs / 1_000).toInt().coerceAtMost(30)
+            val target = probeTarget(tunnel)
+            val plan = PingBatch.plan(targets, tunnel.core(), url = target ?: PingBatch.TARGET, timeoutSeconds = timeout)
+            val connectionId = connectionIdentity(session, tunnel)
+            suspend fun interrupted(): MeasureResult? {
+                val current = settings.tunnel.first()
+                if (!unchanged() || !sameSession(session, path) || connectionIdentity(session, current) != connectionId) {
+                    return MeasureResult.Busy
+                }
+                if (monitor.blocked.value && session.state != TunnelState.Connected) return MeasureResult.Blocked
+                return null
+            }
+
+            interrupted()?.let { return it }
             completed.value = LatencyProgress(plan.unsupported.size, targets.size)
-            if (!unchanged() || !sameSession(session, networkId)) return MeasureResult.Busy
-            servers.setLatency(plan.unsupported, networkId, connectionIdentity(session), definitions)
+            // После прерванного обновления видно, какие числа остались от предыдущего прохода.
+            servers.markLatencyStale()
+            if (target == null || path.identity == SystemNetworkDns.NO_NETWORK) {
+                // Запрос невозможен. Серверы не проверялись, и их нельзя объявлять недоступными.
+                Log.w(TAG, if (target == null) "pingBatch: NoTunnelTarget" else "pingBatch: NoPhysicalNetwork")
+                val skipped = targets.associate { it.id to Latency.failed(LatencyFailure.CoreFailed) }
+                servers.setLatency(skipped + plan.unsupported, path.key, connectionId, definitions)
+                completed.value = LatencyProgress(targets.size, targets.size)
+                return MeasureResult.Done
+            }
+            servers.setLatency(plan.unsupported, path.key, connectionId, definitions)
             val dns = CoreDns.endpoint(network.current())
             for (chunk in plan.chunks) {
-                if (!unchanged() || !sameSession(session, networkId)) {
-                    return MeasureResult.Busy
+                interrupted()?.let { return it }
+                // Отдельно учитываем время привязки к процессу. Зависший вызов Binder не удерживает весь список.
+                val response = withTimeoutOrNull(timeout * 1_000L + LatencyProbeService.BIND_TIMEOUT_MS) {
+                    request(chunk.request, dns, path.identity)
                 }
-
-                val response = request(chunk.request, dns)
-                // Выбор сервера или сеть сменились: результат относится к старому пути и не должен затирать новый.
-                if (!unchanged() || !sameSession(session, networkId)) {
-                    return MeasureResult.Busy
-                }
-
-                if (monitor.blocked.value && session.state != TunnelState.Connected) {
-                    return MeasureResult.Blocked
-                }
+                interrupted()?.let { return it }
 
                 val failure = XrayResponse.parse(response)
                 if (!failure.success) {
@@ -161,7 +207,7 @@ class LatencyMeter @Inject constructor(
 
                 chunk.errors(response).forEach { (id, error) -> Log.i(TAG, "pingBatch $id: " + SecretMasker.mask(error, sensitive)) }
 
-                servers.setLatency(chunk.results(response), networkId, connectionIdentity(session), definitions)
+                servers.setLatency(chunk.results(response), path.key, connectionId, definitions)
                 completed.value = completed.value.copy(done = completed.value.done + chunk.ids.size)
             }
 
@@ -174,10 +220,13 @@ class LatencyMeter @Inject constructor(
 
     private fun stable(status: TunnelStatus) = !status.offline && status.state in listOf(TunnelState.Off, TunnelState.Error, TunnelState.Connected)
 
-    private suspend fun request(json: String, dns: String): String? = suspendCancellableCoroutine { continuation ->
+    private suspend fun request(json: String, dns: String, networkId: String): String? = suspendCancellableCoroutine { continuation ->
+        // Резервируем номер до передачи работы на IO. Поздняя отмена относится только к этой порции.
+        val worker = engine.reserve(networkId) ?: engine
         val job = workers.launch {
+            if (!continuation.isActive) return@launch
             val result = try {
-                engine.ping(json, dns)
+                worker.ping(json, dns)
             } catch (cancelled: CancellationException) {
                 continuation.cancel(cancelled)
                 return@launch
@@ -187,19 +236,28 @@ class LatencyMeter @Inject constructor(
             if (continuation.isActive) continuation.resume(result)
         }
         continuation.invokeOnCancellation {
-            engine.cancel()
             job.cancel()
+            worker.cancel()
         }
     }
 
-    private fun sameSession(before: TunnelStatus, networkId: String): Boolean {
+    private fun sameSession(before: TunnelStatus, path: PhysicalPath): Boolean {
         val now = monitor.status.value
-        return stable(now) && now.state == before.state && now.serverId == before.serverId && now.since == before.since && network.identity() == networkId
+        return stable(now) && now.state == before.state && now.serverId == before.serverId && now.since == before.since && physicalPath() === path
     }
 
     private companion object {
         const val TAG = "PrivateGateway"
 
-        fun connectionIdentity(status: TunnelStatus): String = listOf(status.state, status.serverId, status.since, status.offline, status.localOnly).joinToString(":")
+        fun probeTarget(tunnel: TunnelSettings): String? = TunnelHealth().targets(tunnel.routing, tunnel.recognizesDomains).firstOrNull()
+
+        fun sessionIdentity(status: TunnelStatus): String = with(status) {
+            listOf(state, serverId, since, offline, localOnly).joinToString(":")
+        }
+
+        // Только параметры, которые участвуют в построении выхода, выборе цели и сроке ручной пробы.
+        fun connectionIdentity(status: TunnelStatus, tunnel: TunnelSettings): String = with(tunnel.connection) {
+            listOf(sessionIdentity(status), mux, fingerprint, tlsFragment, probeTimeoutMs, probeTarget(tunnel)).joinToString(":")
+        }
     }
 }

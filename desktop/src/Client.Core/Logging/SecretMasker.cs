@@ -79,6 +79,8 @@ public static partial class SecretMasker
         result = UserInfo().Replace(result, m => m.Groups["scheme"].Value + Hidden + "@");
         result = HttpUrl().Replace(result, m =>
             m.Groups["rest"].Length > 1 ? m.Groups["origin"].Value + "/" + Hidden : m.Value);
+        result = Mac().Replace(result, "[MAC]");
+        result = WindowsProfile().Replace(result, Hidden);
         result = Uuid().Replace(result, Hidden);
         result = LongKey().Replace(result, m => LooksLikeKey(m.Value) ? Hidden : m.Value);
         return result;
@@ -106,6 +108,15 @@ public static partial class SecretMasker
     [GeneratedRegex(@"(?<origin>\bhttps?://[^\s/""'<>?#]+)(?<rest>[/?#][^\s""'<>]*)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex HttpUrl();
+
+    // В gateway_mac бывает список. Не вырезаем шесть соседних пар из середины IPv6 до маскирования адреса.
+    [GeneratedRegex(@"\b(?:(?<!:)|(?<=mac:))(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b(?!:[0-9a-f:])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Mac();
+
+    // Имя пользователя, программы и расширения из домашней папки, в том числе в пути с пробелами или в JSON.
+    [GeneratedRegex(@"\b[a-z]:[\\/]+Users[\\/]+[^""\r\n:<>|;,]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex WindowsProfile();
 
     [GeneratedRegex(@"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

@@ -68,16 +68,30 @@ class TunPlanTest {
     }
 
     @Test
-    fun `core dns follows the network under the tunnel and is set only when it changes`() {
-        val follower = CoreDnsFollower(listOf("192.168.1.1"))
-        assertEquals("192.168.1.1:53", follower.endpoint)
-        assertEquals(null, follower.network(listOf("192.168.1.1", "fe80::1%wlan0")), "та же сеть — ядро не трогаем")
+    fun `bootstrap rejects invalid loopback tunnel and fake addresses without a lookup`() {
+        val invalid = listOf(
+            "bad:dns", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "0.0.0.0", "::", "ff02::1", "224.0.0.1",
+            "172.19.0.1", "::ffff:172.19.0.2", "fd66:7067:6763:0:0:0:0:1", "198.19.0.2", "fe80::1", "fe80::1%bad:zone",
+        )
+        for (value in invalid) assertEquals(CoreDns.FALLBACK, CoreDns.endpoint(listOf(value)), value)
+        assertEquals("[fe80::1%wlan0]:53", CoreDns.endpoint(listOf("fe80::1%wlan0")))
+        assertEquals("10.0.0.53:53", CoreDns.endpoint(invalid + "10.0.0.53"))
+    }
 
-        // Wi-Fi пропал — мобильная сеть со своим DNS: роутер Wi-Fi из нее недоступен.
-        assertEquals("10.0.0.53:53", follower.network(listOf("10.0.0.53")))
+    @Test
+    fun `core dns retries a rejected handover and skips only confirmed addresses`() {
+        val follower = CoreDnsFollower(listOf("192.168.1.1"))
+        val changes = mutableListOf<String>()
+        fun apply(vararg addresses: String) = follower.update(addresses.toList()) { changes.add(it) }
+        assertTrue(apply("192.168.1.1", "fe80::1%wlan0"))
+        assertTrue(changes.isEmpty())
+        assertFalse(follower.update(listOf("10.0.0.53")) { false })
+        assertEquals("192.168.1.1:53", follower.endpoint)
+        assertTrue(apply("10.0.0.53"))
         assertEquals("10.0.0.53:53", follower.endpoint)
-        assertEquals(CoreDns.FALLBACK, follower.network(emptyList()), "сеть еще без DNS — запасной")
-        assertEquals("192.168.1.1:53", follower.network(listOf("192.168.1.1")), "назад в Wi-Fi")
-        assertEquals(null, follower.network(listOf("192.168.1.1")))
+        assertTrue(apply())
+        assertTrue(apply("192.168.1.1"))
+        assertTrue(apply("192.168.1.1"))
+        assertEquals(listOf("10.0.0.53:53", CoreDns.FALLBACK, "192.168.1.1:53"), changes)
     }
 }

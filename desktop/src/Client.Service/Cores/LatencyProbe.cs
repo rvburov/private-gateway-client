@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using PrivateGateway.Client.Core.Servers;
 using PrivateGateway.Client.Core.Settings;
 using PrivateGateway.Client.Network.SingBox;
@@ -375,11 +374,33 @@ public static class LatencyProbe
         ArgumentNullException.ThrowIfNull(json);
         try
         {
-            return JsonNode.Parse(json)?["Answer"] is JsonArray answer
-                ? [.. answer.OfType<JsonObject>()
-                    .Select(a => a["data"]?.GetValueKind() == JsonValueKind.String && IPAddress.TryParse(a["data"]!.GetValue<string>(), out var ip) ? ip : null)
-                    .OfType<IPAddress>()]
-                : [];
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || (root.TryGetProperty("Status", out var status)
+                    && (status.ValueKind != JsonValueKind.Number || !status.TryGetInt32(out var code) || code != 0))
+                || !root.TryGetProperty("Answer", out var answer) || answer.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var addresses = new List<IPAddress>();
+            foreach (var item in answer.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("data", out var data)
+                    || data.ValueKind != JsonValueKind.String || !IPAddress.TryParse(data.GetString(), out var ip))
+                {
+                    continue;
+                }
+
+                if (item.TryGetProperty("type", out var type) && (type.ValueKind != JsonValueKind.Number
+                    || !type.TryGetInt32(out var kind) || kind != (ip.AddressFamily == AddressFamily.InterNetwork ? 1 : 28)))
+                {
+                    continue;
+                }
+                addresses.Add(ip);
+            }
+            return addresses;
         }
         catch (JsonException)
         {

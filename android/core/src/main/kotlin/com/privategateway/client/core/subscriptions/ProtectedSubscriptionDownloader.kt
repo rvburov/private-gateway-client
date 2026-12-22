@@ -91,7 +91,11 @@ class ProtectedSubscriptionDownloader(
                                 body.write(buffer, 0, count)
                             }
                         }
-                        return SubscriptionContent(body.toString(Charsets.UTF_8.name()), SubscriptionTitle.from(response.header("Profile-Title")))
+                        val content = SubscriptionContent(body.toString(Charsets.UTF_8.name()), SubscriptionTitle.from(response.header("Profile-Title")))
+                        // Пока читали EOF и разбирали ответ, VPN могла смениться, а запрос — получить отмену.
+                        valid()
+                        request.check()
+                        return content
                     }
                 }
             }

@@ -31,6 +31,9 @@ data class TunnelSettings(
     val connection: ConnectionSettings = ConnectionSettings(),
     val routing: RoutingSettings = RoutingSettings(),
 ) {
+    /** Может ли Xray сопоставить домен из TUN с разрешающим правилом. */
+    val recognizesDomains: Boolean get() = fakeDns || connection.sniffing
+
     /** Сервер DNS для ядра; свой адрес не годится — DNS по умолчанию (экран настроек такой адрес не сохраняет). */
     val dnsServer: String
         get() = when (dns) {

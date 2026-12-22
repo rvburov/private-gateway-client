@@ -41,8 +41,7 @@ public sealed partial class ReportAnonymizer
             return text ?? string.Empty;
         }
 
-        var result = Mac().Replace(text, "[MAC]");
-        result = Ipv6().Replace(result, m => IPAddress.TryParse(m.Groups["address"].Value.Split('%')[0], out var address)
+        var result = Ipv6().Replace(text, m => IPAddress.TryParse(m.Groups["address"].Value.Split('%')[0], out var address)
             && address.AddressFamily == AddressFamily.InterNetworkV6
             ? Keep(address) || Wide(m) ? m.Value : Token(address) + m.Groups["prefix"].Value
             : m.Value);
@@ -91,10 +90,6 @@ public sealed partial class ReportAnonymizer
 
         return token;
     }
-
-    // MAC: шесть пар через двоеточие или дефис.
-    [GeneratedRegex(@"\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\b")]
-    private static partial Regex Mac();
 
     // IPv4 — четыре числа до 255, и длина префикса сети, если есть.
     [GeneratedRegex(@"(?<![\d.])(?<address>(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?<prefix>/\d{1,2}(?!\d))?(?![\d.])")]

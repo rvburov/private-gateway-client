@@ -131,6 +131,8 @@ if (busy)
 using var journalFile = new JournalFile(state);
 var journal = new ServiceJournal(time, journalFile);
 journal.Preload(journalFile.Tail(ServiceJournal.Capacity));
+// При необработанном исключении пробуем сохранить его тип и место, даже если Windows не записала событие 1026.
+AppDomain.CurrentDomain.UnhandledException += (_, e) => ServiceCrash.Record(journal, e.ExceptionObject);
 using var running = new RunMarker(state);
 var crashed = running.Start();
 if (crashed)
@@ -156,7 +158,7 @@ var systemProxy = ServiceHost.SystemProxy(user) is { } proxy
     : null;
 var proxyRestored = systemProxy?.RestoreStale() == true;
 var canVpn = !user && Environment.IsPrivilegedProcess;
-using var network = new SystemNetworkEvents(time, sleep: ServiceHost.SuspendClock());
+using var network = new SystemNetworkEvents(time, sleep: ServiceHost.SuspendClock(), journal: journal);
 
 // «Защита при загрузке» — в папке установленной службы: туда пишут только администраторы и root. Последнее
 // подключение — там же, зашифрованное хранилищем ОС; нет хранилища — при загрузке только блок.

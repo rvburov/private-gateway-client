@@ -7,17 +7,17 @@ import android.net.NetworkCapabilities
 import com.privategateway.client.core.servers.ProxyProtocol
 import com.privategateway.client.core.servers.ServerDefinition
 import com.privategateway.client.core.servers.TransportKind
+import com.privategateway.client.core.vpn.TunnelHealth
 import com.privategateway.client.core.vpn.TunnelState
-import com.privategateway.client.core.xray.PingBatch
 import com.privategateway.client.data.ServerRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.URI
 import javax.inject.Inject
 import javax.net.ssl.HttpsURLConnection
@@ -68,60 +68,68 @@ class DeviceTunnelDelay @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val servers: ServerRepository,
     private val monitor: TunnelMonitor,
+    private val vpn: OwnVpnNetwork,
 ) : TunnelDelay {
-    override suspend fun measure(): DelayBreakdown? {
+    override suspend fun measure(): DelayBreakdown? = withContext(Dispatchers.IO) {
+        val unchanged = monitor.trackSession()
         val status = monitor.status.value
         val id = status.serverId
-        if (status.state != TunnelState.Connected || id == null) {
-            return null
-        }
+        if (status.state != TunnelState.Connected || id == null || status.offline || status.localOnly) return@withContext null
+        val network = vpn.captureDelay() ?: return@withContext null
+        val physical = SystemNetworkDns(context)
+        val networkId = physical.identity()
+        val target = TunnelHealth().targets(network.routing, network.recognizesDomains).firstOrNull()?.let(::URI) ?: return@withContext null
+        val server = servers.load(id) ?: return@withContext null
+        fun current() = isActive && unchanged() && network.active() && physical.identity() == networkId
 
-        val server = servers.load(id)
-        return withContext(Dispatchers.IO) {
-            val direct = server?.takeIf(ServerTcp::measurable)
-            val toServer = direct?.let { toServer(it.host.trim('[', ']'), it.port) }
-            val target = URI(PingBatch.TARGET)
-            DelayBreakdown(toServer, through(target, warm = true), through(target, warm = false), System.currentTimeMillis())
-        }
+        val result = delaySeries(::current, {
+            if (ServerTcp.measurable(server)) toServer(server.host.trim('[', ']'), server.port, ::current) else null
+        }) { warm -> through(target, network, warm, ::current) }
+        result?.takeIf { servers.load(id) == server && current() }
     }
 
     /** Соединение TCP с сервером через сеть под туннелем ([ServerTcp]), медиана [SAMPLES] замеров. */
-    private fun toServer(host: String, port: Int): Int? {
+    private fun toServer(host: String, port: Int, current: () -> Boolean): Int? {
         val network = ServerTcp.underlying(context) ?: return null
         val address = ServerTcp.resolve(network, host) ?: return null
-        return DelayBreakdown.median((1..SAMPLES).mapNotNull { ServerTcp.connectMs(network, address, port, TIMEOUT_MS) })
+        return DelayBreakdown.median((1..SAMPLES).mapNotNull {
+            if (!current()) return null
+            ServerTcp.connectMs(network, address, port, TIMEOUT_MS)
+        })
     }
 
     /** Запрос к проверочному адресу через туннель: [warm] — по одному соединению, иначе каждый раз по новому. */
-    private fun through(target: URI, warm: Boolean): Int? {
+    private fun through(target: URI, network: OwnVpnNetwork.DelayNetwork, warm: Boolean, current: () -> Boolean): Int? {
         val host = target.host ?: return null
         val path = target.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
         val address = try {
-            InetAddress.getByName(host)
+            network.resolve(host)
         } catch (_: IOException) {
             return null
         }
 
         val samples = mutableListOf<Int>()
         try {
+            if (!current()) return null
             if (warm) {
-                open(address, host).use { socket ->
+                open(network, address, host).use { socket ->
                     if (!exchange(socket, host, path)) {
                         return null
                     }
 
                     repeat(SAMPLES) {
+                        if (!current()) return null
                         val started = System.nanoTime()
-                        if (exchange(socket, host, path)) {
-                            samples += millis(started)
-                        }
+                        if (!exchange(socket, host, path)) return null
+                        samples += millis(started)
                     }
                 }
             } else {
                 repeat(SAMPLES) {
+                    if (!current()) return null
                     try {
                         val started = System.nanoTime()
-                        open(address, host).use { socket ->
+                        open(network, address, host).use { socket ->
                             if (exchange(socket, host, path)) {
                                 samples += millis(started)
                             }
@@ -139,8 +147,8 @@ class DeviceTunnelDelay @Inject constructor(
     }
 
     /** Соединение TLS с проверочным адресом; сертификат и имя проверяются, как у любой программы. */
-    private fun open(address: InetAddress, host: String): SSLSocket {
-        val plain = Socket()
+    private fun open(network: OwnVpnNetwork.DelayNetwork, address: InetAddress, host: String): SSLSocket {
+        val plain = network.sockets.createSocket()
         try {
             plain.tcpNoDelay = true
             plain.soTimeout = TIMEOUT_MS
@@ -160,40 +168,13 @@ class DeviceTunnelDelay @Inject constructor(
         }
     }
 
-    /** Один запрос GET и заголовки ответа; тело (если есть) дочитывается, чтобы соединение годилось для следующего. */
-    private fun exchange(socket: Socket, host: String, path: String): Boolean {
-        val request = "GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: PrivateGateway\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+    /** Как в прогретой пробе списка, только HEAD. Не получаем тело, не следуем перенаправлениям. */
+    private fun exchange(socket: SSLSocket, host: String, path: String): Boolean {
+        val request = "HEAD $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: PrivateGateway\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
         val output = socket.getOutputStream()
         output.write(request.toByteArray(Charsets.US_ASCII))
         output.flush()
-        val input = socket.getInputStream()
-        val head = StringBuilder()
-        while (!head.endsWith("\r\n\r\n")) {
-            val next = input.read()
-            if (next < 0 || head.length > HEAD_LIMIT) {
-                return false
-            }
-
-            head.append(next.toChar())
-        }
-
-        val text = head.toString()
-        val status = text.substringAfter(' ', "").take(3).toIntOrNull() ?: return false
-        val length = CONTENT_LENGTH.find(text)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-        return status in 100..599 && skip(input, length)
-    }
-
-    private fun skip(input: InputStream, length: Long): Boolean {
-        var left = length
-        while (left > 0) {
-            if (input.read() < 0) {
-                return false
-            }
-
-            left--
-        }
-
-        return true
+        return delayHeadSucceeded(socket.getInputStream())
     }
 
     private fun millis(started: Long): Int = ((System.nanoTime() - started) / 1_000_000.0).roundToInt().coerceAtLeast(1)
@@ -203,9 +184,32 @@ class DeviceTunnelDelay @Inject constructor(
         const val SAMPLES = 3
         const val TIMEOUT_MS = 5_000
         const val HTTPS_PORT = 443
-        const val HEAD_LIMIT = 16 * 1024
-        val CONTENT_LENGTH = Regex("""(?im)^content-length:\s*(\d+)""")
     }
+}
+
+/** У HEAD Content-Length описывает ответ на GET. Дочитывать столько байтов нельзя: это уже следующая проба. */
+internal fun delayHeadSucceeded(input: InputStream): Boolean {
+    val head = StringBuilder()
+    while (head.length < 16 * 1024) {
+        val next = input.read()
+        if (next < 0) return false
+        head.append(next.toChar())
+        if (head.endsWith("\r\n\r\n")) {
+            return head.toString().substringBefore("\r\n").matches(Regex("""HTTP/1\.[01] 2[0-9]{2}(?: .*)?"""))
+        }
+    }
+    return false
+}
+
+/** Смена карты или попытки между сериями исключает весь результат, включая уже полученные числа. */
+internal fun delaySeries(current: () -> Boolean, direct: () -> Int?, through: (Boolean) -> Int?): DelayBreakdown? {
+    if (!current()) return null
+    val tcp = direct()
+    if (!current()) return null
+    val warm = through(true)
+    if (!current()) return null
+    val fresh = through(false)
+    return if (current()) DelayBreakdown(tcp, warm, fresh, System.currentTimeMillis()) else null
 }
 
 /**

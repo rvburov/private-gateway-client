@@ -33,6 +33,23 @@ class NativeProbePrivacyTest {
     }
 
     @Test
+    fun `binder neither converts invalid data into a positive ping nor invents an error for an empty string`() {
+        val raw = """{"success":true,"error":"","data":{"results":[
+            {"success":true,"delay":21,"error":""},
+            {"success":"true","delay":22},
+            {"success":true,"delay":23.5},
+            {"success":true,"delay":-1},
+            {"success":true,"delay":24,"error":"HTTP status 503 p7!"}
+        ]}}"""
+        val safe = assertNotNull(NativeProbeResponse.safe(raw))
+        assertEquals(listOf(21, null, null, null, null), PingBatch.parse(safe, 5).map { it.ms })
+        assertNull(PingBatch.errors(safe, 5).first())
+        assertFalse(safe.contains("p7!"))
+        val failed = raw.replaceFirst("\"success\":true", "\"success\":\"true\"")
+        assertTrue(PingBatch.parse(NativeProbeResponse.safe(failed), 5).all { it.ms == null })
+    }
+
+    @Test
     fun `invalid or oversized native output fails closed and main process console is never redirected`() {
         assertNull(NativeProbeResponse.safe("not json"))
         assertNull(NativeProbeResponse.safe("x".repeat(LatencyProbeService.MAX_REQUEST + 1)))

@@ -56,10 +56,12 @@ class LibXrayEngine @Inject constructor() : CoreEngine {
         "setDNS: ${e.message}"
     }
 
-    override fun stop() = synchronized(lock) {
-        LibXray.invoke(XrayConfig.invoke("stopXray"))
-        LibXray.resetDNS()
-        Dialer.detach()
+    override fun stop(): Unit = synchronized(lock) {
+        try {
+            LibXray.invoke(XrayConfig.invoke("stopXray"))
+        } finally {
+            resetDialer()
+        }
     }
 
     // Туннеля нет — защищать сокет не от чего: контроллер пропускает каждый (иначе замер не вышел бы в сеть). После замера
@@ -70,14 +72,20 @@ class LibXrayEngine @Inject constructor() : CoreEngine {
             return null
         }
 
-        Dialer.attach { true }
         try {
-            changeDns(dns)
-            LibXray.invoke(request)
+            Dialer.attach { true }
+            if (changeDns(dns) == null) LibXray.invoke(request) else null
         } catch (_: Exception) {
             null
         } finally {
+            resetDialer()
+        }
+    }
+
+    private fun resetDialer() {
+        try {
             LibXray.resetDNS()
+        } finally {
             Dialer.detach()
         }
     }
@@ -104,11 +112,11 @@ class LibXrayEngine @Inject constructor() : CoreEngine {
 
         @Synchronized
         fun attach(protect: (Int) -> Boolean) {
-            this.protect = protect
             if (!registered) {
                 LibXray.registerDialerController(this)
                 registered = true
             }
+            this.protect = protect
         }
 
         fun detach() {

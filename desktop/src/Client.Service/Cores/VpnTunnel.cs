@@ -30,6 +30,7 @@ public sealed class VpnTunnel : IAsyncDisposable
     private readonly string? _netns;
     private readonly Action<string, string>? _output;
     private int _stopping;
+    private string? _exitDetail;
 
     private VpnTunnel(CoreProcess xray, CoreProcess singBox, string? netns, Action<string, string>? output, TunRequest tun)
     {
@@ -40,8 +41,8 @@ public sealed class VpnTunnel : IAsyncDisposable
         _singBox = singBox;
         _netns = netns;
         _output = output;
-        xray.Exited += (_, _) => OnExited();
-        singBox.Exited += (_, _) => OnExited();
+        xray.Exited += (_, _) => OnExited("Xray", xray);
+        singBox.Exited += (_, _) => OnExited("sing-box", singBox);
     }
 
     /// <summary>Одно из ядер вышло само.</summary>
@@ -586,9 +587,13 @@ public sealed class VpnTunnel : IAsyncDisposable
         }
     }
 
-    private void OnExited()
+    internal string? ExitDetail => Volatile.Read(ref _exitDetail);
+
+    private void OnExited(string name, CoreProcess process)
     {
-        if (Volatile.Read(ref _stopping) == 0)
+        // Первая остановка уже завершает этот туннель. Второе ядро не запускает еще одно восстановление.
+        if (Volatile.Read(ref _stopping) == 0
+            && Interlocked.CompareExchange(ref _exitDetail, $"{name}, {process.ExitDetail}", null) is null)
         {
             Exited?.Invoke(this, EventArgs.Empty);
         }

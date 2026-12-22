@@ -20,9 +20,10 @@ class TunnelHealth {
     suspend fun probe(
         routing: RoutingSettings,
         timeoutMs: Long,
+        recognizesDomains: Boolean = true,
         request: suspend (String) -> TunnelProbeResult,
     ): TunnelProbeResult {
-        val targets = targets(routing)
+        val targets = targets(routing, recognizesDomains)
         if (targets.isEmpty()) return TunnelProbeResult("NoTunnelTarget")
         val target = preferred?.takeIf { it in targets } ?: targets.first()
         // Внешний срок StartCheck может отменить запрос раньше внутреннего тайм-аута.
@@ -32,9 +33,8 @@ class TunnelHealth {
         return result
     }
 
-    private fun targets(routing: RoutingSettings): List<String> {
-        if (!routing.blockOthers && routing.rules.isEmpty()) return listOf(StartCheck.TARGET, PingBatch.TARGET)
-
+    /** Пока есть разрешенная цель по имени, ответ по IP не может скрыть отказ DNS внутри VPN. */
+    fun targets(routing: RoutingSettings, recognizesDomains: Boolean = true): List<String> {
         val rules = routing.coreRules
         fun allowed(action: RuleAction?, byDefault: Boolean) = action == RuleAction.Proxy || action == null && byDefault
 
@@ -42,7 +42,7 @@ class TunnelHealth {
         // порядок и условия те же, что в XrayConfig: точное имя, домен с поддоменами, список сервиса.
         val directIp = rules.any { it.action == RuleAction.Direct && SitePattern.isAddress(it.pattern) }
         fun domainAllowed(host: String, byDefault: Boolean): Boolean {
-            if (directIp) return false
+            if (directIp || routing.blockOthers && !recognizesDomains) return false
             val rule = rules.firstOrNull {
                 val domain = it.pattern.removePrefix("*.")
                 ServiceSites.ofPattern(it.pattern)?.contains(host)
@@ -59,11 +59,15 @@ class TunnelHealth {
             SitePattern.normalize(subnet) == pattern
         }
 
+        val site = AccountApi.SITE.resolve("/").toString()
         return buildList {
-            // Xray уже разрешает сайт приложения при блокировке остальных. Только HEAD к корню без данных аккаунта.
-            if (routing.blockOthers && domainAllowed(AccountApi.SITE.host, true)) add(AccountApi.SITE.resolve("/").toString())
-            if (allowed(ipRule?.action, !routing.blockOthers)) add(StartCheck.TARGET)
+            // Как при замере задержки. В режиме блокировки первым остается разрешенный сайт приложения.
+            val siteAllowed = domainAllowed(AccountApi.SITE.host, true)
+            if (routing.blockOthers && siteAllowed) add(site)
             if (domainAllowed(URI(PingBatch.TARGET).host, !routing.blockOthers)) add(PingBatch.TARGET)
+            if (!routing.blockOthers && siteAllowed) add(site)
+            // Например, при прямой подсети нельзя гарантировать путь домена через VPN.
+            if (isEmpty() && allowed(ipRule?.action, !routing.blockOthers)) add(StartCheck.TARGET)
         }
     }
 }

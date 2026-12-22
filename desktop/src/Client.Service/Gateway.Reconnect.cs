@@ -23,6 +23,9 @@ public sealed partial class Gateway
     // Номер проверки связи: новая проверка останавливает прежнюю.
     private int _watch;
 
+    // Проверки по таймеру и по событию ОС могут пересекаться. Решение принимает только последняя.
+    private int _healthCheck;
+
     // Пауза перед попыткой переподключения: сменилась сеть — попытка сразу.
     private TaskCompletionSource _nudge = NewNudge();
 
@@ -36,6 +39,7 @@ public sealed partial class Gateway
     private void StartWatch(int session)
     {
         var watch = Interlocked.Increment(ref _watch);
+        Interlocked.Increment(ref _healthCheck);
         if (Timing.Every is { } every)
         {
             _ = WatchAsync(session, watch, every);
@@ -148,25 +152,39 @@ public sealed partial class Gateway
             NoteOtherClients(session);
 
             // Одна неудача бывает и у живого сервера — вторая проба сразу.
-            if (await ProbeTwiceAsync(session).ConfigureAwait(false))
+            if (BeginHealthCheck(session, watch) is not { } check ||
+                await ProbeTwiceAsync(session, healthCheck: check).ConfigureAwait(false))
             {
                 continue;
             }
 
-            if (watch == Volatile.Read(ref _watch))
+            await LostAsync(session, ErrorCodes.ServerNotResponding, "Сервер не отвечает", healthCheck: check).ConfigureAwait(false);
+            if (watch != Volatile.Read(ref _watch) || Status.State != ConnectionState.Connected)
             {
-                await LostAsync(session, ErrorCodes.ServerNotResponding, "Сервер не отвечает").ConfigureAwait(false);
+                return;
             }
-
-            return;
         }
     }
 
-    /// <summary>После первой неудачи дать ядру вторую пробу; старое подключение не проверяет новую сессию.</summary>
-    private async Task<bool> ProbeTwiceAsync(int session, TimeSpan? timeout = null, DateTimeOffset? until = null)
+    private int? BeginHealthCheck(int session, int watch)
+    {
+        lock (_gate)
+        {
+            return session == _session && watch == _watch &&
+                _status is { State: ConnectionState.Connected, IsPaused: false, NetworkUnavailable: false }
+                ? Interlocked.Increment(ref _healthCheck) : null;
+        }
+    }
+
+    /// <summary>После первой неудачи дать ядру вторую пробу. Обе идут через тот же проверочный вход.</summary>
+    private async Task<bool> ProbeTwiceAsync(int session, TimeSpan? timeout = null, DateTimeOffset? until = null, int? healthCheck = null)
     {
         for (var attempt = 0; attempt < 2 && CanProbe(session); attempt++)
         {
+            if (healthCheck.HasValue && healthCheck != Volatile.Read(ref _healthCheck))
+            {
+                return false;
+            }
             var budget = timeout ?? Timing.ProbeTimeout;
             if (until is { } deadline)
             {
@@ -181,9 +199,21 @@ public sealed partial class Gateway
                 }
             }
 
-            if (await ProbeAsync(budget, quiet: attempt == 0).ConfigureAwait(false))
+            // Отказ одного имени не должен обрывать работающий туннель. Пользовательский адрес не подменяем.
+            var fallback = attempt == 1 && _options.LatencyTarget == LatencyProbe.DefaultTarget;
+            var target = fallback ? LatencyProbe.DefaultTrace : _options.LatencyTarget;
+            if (await ProbeAsync(target, budget, quiet: attempt == 0).ConfigureAwait(false))
             {
-                return CanProbe(session) && (until is null || _time.GetUtcNow() < until);
+                if (!CanProbe(session) || (until is not null && _time.GetUtcNow() >= until) ||
+                    (healthCheck.HasValue && healthCheck != Volatile.Read(ref _healthCheck)))
+                {
+                    return false;
+                }
+                if (fallback)
+                {
+                    _journal.Add(JournalLevel.Info, "service", "Проверочный сайт не ответил, связь через ядро подтверждена по IP");
+                }
+                return true;
             }
         }
         return false;
@@ -203,7 +233,7 @@ public sealed partial class Gateway
     /// (у пользователя на раздаче iPhone первая проба раз в минуту обрывалась на TLS, вторая проходила), и предупреждение
     /// каждую минуту забивало журнал, хотя защита работала; настоящую неудачу запишет вторая проба.
     /// </summary>
-    private async Task<bool> ProbeAsync(TimeSpan? timeout = null, bool quiet = false)
+    private async Task<bool> ProbeAsync(Uri target, TimeSpan timeout, bool quiet)
     {
         if (_request is { LocalSiteFilter: true })
         {
@@ -225,7 +255,7 @@ public sealed partial class Gateway
             return false;
         }
 
-        var probe = new ServerProbe(link.Port, new NetworkCredential(link.User, link.Password), _options.LatencyTarget, timeout ?? Timing.ProbeTimeout);
+        var probe = new ServerProbe(link.Port, new NetworkCredential(link.User, link.Password), target, timeout);
         try
         {
             if (_options.Probe is { } custom)
@@ -245,7 +275,7 @@ public sealed partial class Gateway
         {
             return false;
         }
-        catch (Exception error) when (IsRecoveryFailure(error))
+        catch (Exception error) when (IsRecoveryFailure(error) || error is OperationCanceledException)
         {
             if (!quiet)
             {
@@ -463,9 +493,10 @@ public sealed partial class Gateway
     {
         try
         {
-            if (!await ProbeTwiceAsync(session).ConfigureAwait(false) && watch == Volatile.Read(ref _watch))
+            if (BeginHealthCheck(session, watch) is { } check &&
+                !await ProbeTwiceAsync(session, healthCheck: check).ConfigureAwait(false))
             {
-                await LostAsync(session, ErrorCodes.ServerNotResponding, "Сеть сменилась, сервер не отвечает").ConfigureAwait(false);
+                await LostAsync(session, ErrorCodes.ServerNotResponding, "Сеть сменилась, сервер не отвечает", healthCheck: check).ConfigureAwait(false);
             }
         }
         catch (ObjectDisposedException) when (_networkWaitStop.IsCancellationRequested)
@@ -602,30 +633,58 @@ public sealed partial class Gateway
         }
     }
 
-    private void OnTunnelExited(int session)
-    {
-        if (Status.State == ConnectionState.Connected)
-        {
-            _ = LostAsync(session, ErrorCodes.CoreFailed, "Ядро туннеля остановилось");
-            return;
-        }
-
-        Fail(session, ErrorCodes.CoreFailed, "Ядро туннеля остановилось");
-    }
+    private void OnTunnelExited(int session, VpnTunnel tunnel) =>
+        _ = LostAsync(session, ErrorCodes.CoreFailed, $"Ядро туннеля остановилось ({tunnel.ExitDetail})", tunnel: tunnel);
 
     /// <summary>
-    /// Связь с сервером пропала — ядро вышло или сервер не отвечает. Переподключение — к тому же серверу;
-    /// «Не повторять» — сразу «Ошибка». Блок при обрыве остается: трафик на паузе, а не напрямую.
+    /// Сбой проверки или выход ядра. Пока идет повторное подключение, номер сессии остается тем же,
+    /// поэтому сверяем сам процесс под замком его замены. Включенный блок при обрыве сохраняется.
     /// </summary>
-    private async Task LostAsync(int session, string code, string why)
+    private async Task LostAsync(int session, string code, string why, CoreProcess? process = null, VpnTunnel? tunnel = null,
+        int? healthCheck = null)
     {
-        await _switch.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await HandleLossAsync(session, code, why, process, tunnel, healthCheck).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_networkWaitStop.IsCancellationRequested)
+        {
+            // Служба остановилась, пока уведомление ждало очереди.
+        }
+        catch (Exception error) when (IsRecoveryFailure(error))
+        {
+            RecoveryStopped(session, error);
+        }
+    }
+
+    private async Task HandleLossAsync(int session, string code, string why, CoreProcess? process, VpnTunnel? tunnel, int? healthCheck)
+    {
+        await _switch.WaitAsync(_networkWaitStop.Token).ConfigureAwait(false);
         try
         {
             lock (_gate)
             {
-                if (session != _session || _status.State != ConnectionState.Connected || _status.IsPaused)
+                if (session != _session || _status.IsPaused
+                    || (process is not null && !ReferenceEquals(process, _core))
+                    || (tunnel is not null && !ReferenceEquals(tunnel, _tunnel))
+                    || (healthCheck.HasValue && healthCheck != _healthCheck))
                 {
+                    return;
+                }
+
+                if (_status.State != ConnectionState.Connected)
+                {
+                    if (process is not null || tunnel is not null)
+                    {
+                        if (_status.State == ConnectionState.Connecting)
+                        {
+                            Fail(session, code, why);
+                        }
+                        else if (_status.State == ConnectionState.Reconnecting)
+                        {
+                            _journal.Add(JournalLevel.Warning, "service", why);
+                        }
+                    }
                     return;
                 }
             }
@@ -672,7 +731,7 @@ public sealed partial class Gateway
     }
 
     private static bool IsRecoveryFailure(Exception error) => error is IOException or UnauthorizedAccessException
-        or System.ComponentModel.Win32Exception or InvalidOperationException or TunnelException or TimeoutException;
+        or System.ComponentModel.Win32Exception or InvalidOperationException or TunnelException or TimeoutException or HttpRequestException;
 
     /// <summary>Ошибка вне отдельной попытки не оставляет «Защищено» или переподключение без живой задачи.</summary>
     private void RecoveryStopped(int session, Exception error)
@@ -905,23 +964,25 @@ public sealed partial class Gateway
             {
                 return (false, ErrorCodes.CoreFailed);
             }
-            _pendingTunnel = null;
             bool publish;
             lock (_gate)
             {
                 publish = session == _session && _status.State == ConnectionState.Reconnecting && !_status.NetworkUnavailable;
                 if (publish)
                 {
+                    _pendingTunnel = null;
                     _tunnel = tunnel;
                 }
             }
             if (!publish)
             {
+                // При ошибке остановки _pendingTunnel нужен следующей попытке StopCoreAsync.
                 await tunnel.DisposeAsync().ConfigureAwait(false);
+                _pendingTunnel = null;
                 return (false, ErrorCodes.CoreFailed);
             }
 
-            tunnel.Exited += (_, _) => OnTunnelExited(session);
+            tunnel.Exited += (_, _) => OnTunnelExited(session, tunnel);
             _journal.Add(JournalLevel.Info, "service", $"Туннель поднят: Xray — процесс {tunnel.Processes.Xray}, sing-box — процесс {tunnel.Processes.SingBox}");
             if (tunnel.Relay is { } relay)
             {
@@ -1008,12 +1069,17 @@ public sealed partial class Gateway
         return false;
     }
 
+    // Под _switch. Между успешной пробой и подтверждением соединения ядро могло завершиться.
+    private bool CoreRunning() => _request?.Mode == ConnectionMode.Vpn
+        ? _tunnel is { HasExited: false } : _core is { HasExited: false };
+
     private async Task<bool> RestoredAsync(int session, int attempt, int networkLoss)
     {
         await _switch.WaitAsync(_networkWaitStop.Token).ConfigureAwait(false);
         try
         {
-            if (!IsReconnecting(session) || Status.NetworkUnavailable || networkLoss != Volatile.Read(ref _networkLoss))
+            if (!IsReconnecting(session) || Status.NetworkUnavailable || networkLoss != Volatile.Read(ref _networkLoss)
+                || !CoreRunning())
             {
                 return false;
             }
@@ -1023,7 +1089,7 @@ public sealed partial class Gateway
             ApplySystemProxy();
             lock (_gate)
             {
-                if (!_status.NetworkUnavailable && networkLoss == Volatile.Read(ref _networkLoss))
+                if (!_status.NetworkUnavailable && networkLoss == Volatile.Read(ref _networkLoss) && CoreRunning())
                 {
                     _journal.Add(JournalLevel.Info, "service", $"Связь с сервером восстановлена (попытка {attempt})");
                     Move(s => s, ConnectionState.Connected);

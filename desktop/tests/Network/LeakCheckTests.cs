@@ -42,6 +42,16 @@ public sealed class LeakCheckTests
     }
 
     [Theory]
+    [InlineData("[]")]
+    [InlineData("false")]
+    [InlineData("""{"Status":2,"Answer":[{"type":1,"data":"192.0.2.1"}]}""")]
+    [InlineData("""{"Status":"0","Answer":[{"type":1,"data":"192.0.2.1"}]}""")]
+    [InlineData("""{"Answer":[{"type":28,"data":"192.0.2.1"},{"type":1,"data":"2001:db8::1"}]}""")]
+    [InlineData("""{"Answer":[null,3,{"type":16,"data":"192.0.2.1"},{"type":"1","data":"192.0.2.1"}]}""")]
+    public void Failed_or_malformed_doh_answers_cannot_supply_a_server_address(string json) =>
+        LatencyProbe.DohAnswers(json).ShouldBeEmpty();
+
+    [Theory]
     [InlineData("203.0.113.24", "2001:db8:24::24", true)]
     [InlineData("203.0.113.24", null, false)]
     [InlineData("203.0.113.24", "203.0.113.24", false)]

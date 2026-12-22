@@ -426,7 +426,10 @@ public static class SingBoxConfigBuilder
     public static bool ShownLine(string line, CoreLogLevel level)
     {
         ArgumentNullException.ThrowIfNull(line);
-        var rank = line.Split(' ', 2)[0] switch
+        // sing-box может печатать счетчик времени вплотную к уровню, например INFO[3093].
+        var prefix = line.AsSpan().TrimStart();
+        var end = prefix.IndexOfAny(' ', '\t', '[');
+        var rank = (end < 0 ? prefix : prefix[..end]) switch
         {
             "TRACE" or "DEBUG" => 0,
             "INFO" => 1,

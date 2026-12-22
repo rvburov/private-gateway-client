@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using PrivateGateway.Client.Core;
 
 namespace PrivateGateway.Client.Service.Cores;
@@ -7,10 +8,10 @@ namespace PrivateGateway.Client.Service.Cores;
 /// запуске туннеля (повтор, адрес TUN занят, сняты оставшиеся адреса, IPv6 закрыт) — предупреждения. Строки, после которых
 /// ядро выходит (sing-box FATAL и PANIC, Xray «Failed to start»), — ошибки: в отчете они в разделе «Ошибки и
 /// предупреждения», и отказ первой попытки виден с причиной (у пользователя на Windows 2026-10-31 причина была только среди
-/// обычных строк). Остальное — обычные записи: ошибки отдельных соединений sing-box пишет уровнем ERROR, Xray запуск —
-/// уровнем Warning, и раздел ошибок утонул бы в них.
+/// обычных строк). Ошибки сети и тайм-ауты DNS отличаем от сбоев отдельных соединений sing-box (ERROR) и штатного
+/// запуска Xray (Warning), чтобы раздел ошибок не был занят обычными записями.
 /// </summary>
-public static class CoreLines
+public static partial class CoreLines
 {
     public static JournalLevel Level(string source, string line)
     {
@@ -20,12 +21,22 @@ public static class CoreLines
         {
             "service" => JournalLevel.Warning,
             "sing-box" when line.StartsWith("FATAL", StringComparison.Ordinal) || line.StartsWith("PANIC", StringComparison.Ordinal)
-                || line.StartsWith("panic:", StringComparison.Ordinal) => JournalLevel.Error,
+                || line.StartsWith("panic:", StringComparison.Ordinal) || MissingInterface().IsMatch(line) => JournalLevel.Error,
             "xray" when line.StartsWith("Failed to start", StringComparison.Ordinal) || line.StartsWith("panic:", StringComparison.Ordinal)
+                || DnsError().IsMatch(line) && (line.Contains("context deadline exceeded", StringComparison.OrdinalIgnoreCase)
+                    || line.Contains("i/o timeout", StringComparison.OrdinalIgnoreCase))
                 => JournalLevel.Error,
             _ => JournalLevel.Info,
         };
     }
+
+    // sing-box: ERROR[3093], затем может быть номер соединения в отдельных скобках.
+    [GeneratedRegex(@"^\s*ERROR(?:\s*\[[^\]\r\n]*\]){0,2}\s+network:\s+missing default interface\b", RegexOptions.CultureInvariant)]
+    private static partial Regex MissingInterface();
+
+    // Уровень должен быть в заголовке Xray, а не в произвольном тексте другого сообщения.
+    [GeneratedRegex(@"^\s*(?:\d{4}/\d{2}/\d{2}\s+[\d:.]+\s+)?\[Error\]\s+(?:\[\d+\]\s+)?(?:app|proxy)/dns:", RegexOptions.CultureInvariant)]
+    private static partial Regex DnsError();
 
     /// <summary>
     /// Последняя с <paramref name="since"/> строка Xray об отказе выхода к серверу — причина словами самого ядра, без отметки

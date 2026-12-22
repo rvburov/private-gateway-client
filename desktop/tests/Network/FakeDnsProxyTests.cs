@@ -100,7 +100,11 @@ public sealed class FakeDnsProxyTests
         var request = new CoreRequest(definition, ConnectionMode.Vpn,
             ProtectionSettings.Default with { FakeDns = true, AllowLan = true, Dns = DnsChoice.Custom, CustomDns = "8.8.8.8" },
             ConnectionSettings.Default with { VpnSystemProxy = true, ProxyPort = port, CoreLog = CoreLogLevel.Debug },
-            new RoutingSettings(RoutingMode.Split, [], [new DomainRule("1.1.1.0/24", action)]));
+            new RoutingSettings(RoutingMode.Split, [], [
+                new DomainRule("1.1.1.0/24", action),
+                // Если правило программы перехватит и собственный DNS ядра, сервер теста не увидит запроса.
+                new DomainRule("8.8.8.0/24", RuleAction.Direct),
+            ]));
         var config = XrayConfigBuilder.Build(request, VpnTunnel.NewLink(IPAddress.Loopback)).Config.ShouldNotBeNull();
         // Прямой выход тоже отвечает только своим сайтом. Даже ошибочно пропущенный unknown fake IP не уйдет в сеть.
         config["outbounds"]!.AsArray().Single(o => o!["tag"]!.GetValue<string>() == XrayConfigBuilder.DirectTag)!
@@ -130,13 +134,68 @@ public sealed class FakeDnsProxyTests
         site.Requests.ShouldBe(0);
     }
 
-    private static int AddDnsInput(JsonObject config)
+    [Fact]
+    public async Task Windows_network_check_keeps_the_resolver_error_and_recovers_without_a_fake_address()
+    {
+        Assert.SkipWhen(XrayKit.Xray is null, "нет сборки Xray — scripts/get-xray.sh");
+        using var upstream = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var upstreamPort = ((IPEndPoint)upstream.Client.LocalEndPoint!).Port;
+        var (definition, _) = XrayKit.Pair("vless", XrayKit.FreePort());
+        var port = XrayKit.FreePort();
+        var request = new CoreRequest(definition, ConnectionMode.Vpn,
+            ProtectionSettings.Default with { FakeDns = true, AllowLan = true, Dns = DnsChoice.Custom, CustomDns = "127.0.0.1" },
+            ConnectionSettings.Default with { VpnSystemProxy = true, ProxyPort = port }, RoutingSettings.Default);
+        var config = XrayConfigBuilder.Build(request, VpnTunnel.NewLink(IPAddress.Loopback)).Config.ShouldNotBeNull();
+        // Тот же список и правила имен. Обе реальные записи ведут к стенду. Отключаем кеш, чтобы не ждать TTL ошибки.
+        var servers = config["dns"]!["servers"]!.AsArray();
+        servers[0]!["port"] = upstreamPort;
+        servers[0]!["disableCache"] = true;
+        servers[2] = new JsonObject { ["address"] = "127.0.0.1", ["port"] = upstreamPort };
+        var resolver = new IPEndPoint(IPAddress.Loopback, AddDnsInput(config, "127.0.0.1"));
+        using var core = await XrayKit.Start(config, port);
+        var fake = await ResolveAsync(resolver, "ordinary.example");
+        (fake.GetAddressBytes()[0] == 198 && fake.GetAddressBytes()[1] is 18 or 19).ShouldBeTrue("FakeDNS работает");
+
+        const string name = "dns.msftncsi.com";
+        var denied = QueryAsync(resolver, name);
+        await ReplyAsync(null);
+        var failure = await denied;
+        (failure[3] & 0x0F).ShouldBe(2, "SERVFAIL от настоящего DNS нельзя превращать в адрес FakeDNS");
+        ((failure[6] << 8) | failure[7]).ShouldBe(0);
+
+        var restored = ResolveAsync(resolver, name);
+        var address = IPAddress.Parse("192.0.2.45");
+        await ReplyAsync(address);
+        (await restored).ShouldBe(address, "то же ядро получило настоящий адрес после восстановления DNS");
+
+        async Task ReplyAsync(IPAddress? answer)
+        {
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            wait.CancelAfter(TimeSpan.FromSeconds(5));
+            var query = await upstream.ReceiveAsync(wait.Token);
+            // Оставляем ID и вопрос A, не копируем секцию EDNS. Имя в формате DNS занимает длину строки плюс два байта.
+            var reply = new List<byte>(query.Buffer[..(12 + name.Length + 2 + 4)]);
+            reply[2] = 0x81;
+            reply[3] = answer is null ? (byte)0x82 : (byte)0x80;
+            reply[6] = reply[7] = reply[8] = reply[9] = reply[10] = reply[11] = 0;
+            if (answer is not null)
+            {
+                reply[7] = 1;
+                reply.AddRange([0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+                reply.AddRange(answer.GetAddressBytes());
+            }
+
+            await upstream.SendAsync(reply.ToArray(), query.RemoteEndPoint, wait.Token);
+        }
+    }
+
+    private static int AddDnsInput(JsonObject config, string target = "8.8.8.8")
     {
         var port = XrayKit.FreePort();
         config["inbounds"]!.AsArray().Add(new JsonObject
         {
             ["tag"] = "test-dns-in", ["listen"] = "127.0.0.1", ["port"] = port, ["protocol"] = "dokodemo-door",
-            ["settings"] = new JsonObject { ["address"] = "8.8.8.8", ["port"] = 53, ["network"] = "udp" },
+            ["settings"] = new JsonObject { ["address"] = target, ["port"] = 53, ["network"] = "udp" },
         });
         config["routing"]!["rules"]!.AsArray().Insert(0, new JsonObject
         {
@@ -145,7 +204,7 @@ public sealed class FakeDnsProxyTests
         return port;
     }
 
-    private static async Task<IPAddress> ResolveAsync(IPEndPoint resolver, string name)
+    private static async Task<byte[]> QueryAsync(IPEndPoint resolver, string name)
     {
         var query = new List<byte> { 0x50, 0x47, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
         foreach (var label in name.Split('.'))
@@ -162,6 +221,12 @@ public sealed class FakeDnsProxyTests
         var reply = (await udp.ReceiveAsync(wait.Token)).Buffer;
         reply[0..2].ShouldBe(query.Take(2).ToArray());
         (reply[2] & 0x80).ShouldBe(0x80, "ответ, а не возвращенный запрос");
+        return reply;
+    }
+
+    private static async Task<IPAddress> ResolveAsync(IPEndPoint resolver, string name)
+    {
+        var reply = await QueryAsync(resolver, name);
         (reply[3] & 0x0F).ShouldBe(0, "DNS завершился без ошибки");
         ((reply[6] << 8) | reply[7]).ShouldBe(1, "один ответ A");
         // Свой единственный вопрос A: длина вопроса известна; ответ Xray завершает четырехбайтный IPv4.

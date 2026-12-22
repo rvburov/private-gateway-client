@@ -68,6 +68,23 @@ final class ProtectedSubscriptionDownloaderTransportTest {
         assertNull(client.proxyAuthenticator().authenticate(route, forged), "407 от HTTPS origin не должен получить пароль прокси");
     }
 
+    @Test void cancellationAtTheFinalVpnCheckDiscardsTheCompletedResponse() throws Exception {
+        try (ProxyStub proxy = new ProxyStub()) {
+            SubscriptionRequest request = new SubscriptionRequest();
+            ProtectedSubscriptionDownloader source = new ProtectedSubscriptionDownloader(
+                    new SubscriptionProxy(proxy.port(), "test-user", "test-password"),
+                    SocketFactory.getDefault(), request, () -> {
+                        // До отправки авторизованного GET привязка исправна. К моменту выдачи ответа ее уже отозвали.
+                        if (proxy.requests().stream().anyMatch(proxy::authenticated)) request.cancel();
+                        return Unit.INSTANCE;
+                    });
+            SubscriptionDownloadException failure = assertThrows(SubscriptionDownloadException.class,
+                    () -> source.download(URI.create("http://subscription.invalid/sub/fake-token")));
+            assertTrue(proxy.requests().stream().anyMatch(proxy::authenticated));
+            assertEquals(DownloadFailure.Timeout, failure.getFailure());
+        }
+    }
+
     @Test void cancellationClosesAnAuthenticatedCallWaitingForResponseHeaders() throws Exception {
         try (ProxyStub proxy = new ProxyStub(true)) {
             SubscriptionRequest request = new SubscriptionRequest();

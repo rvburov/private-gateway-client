@@ -40,6 +40,8 @@ public sealed class ReportAnonymizerTests
         var anonymizer = new ReportAnonymizer();
 
         anonymizer.Clean("MAC: 00:00:5e:00:53:01, 00-00-5E-00-53-02").ShouldBe("MAC: [MAC], [MAC]");
+        anonymizer.Clean(@"gateway_mac=[00:00:5e:00:53:01]; C:\Users\Demo\AppData\Local\app.exe; 2001:db8:11:22:33:44:55:66")
+            .ShouldBe("gateway_mac=[[MAC]]; [скрыто]; [адрес-1]");
         var cleaned = anonymizer.Clean(
             "connect vless://11111111-2222-3333-4444-555555555555@203.0.113.24:443?security=reality#NL https://example.com/sub/aB3dEf9GhK2mN5pQ");
         cleaned.ShouldNotContain("11111111-2222-3333-4444-555555555555");

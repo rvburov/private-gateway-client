@@ -1,6 +1,8 @@
 package com.privategateway.client.core.vpn
 
+import com.privategateway.client.core.settings.IpAddress
 import com.privategateway.client.core.xray.CoreSettings
+import java.net.InetAddress
 import com.privategateway.client.core.xray.XrayConfig
 
 /** Адрес с длиной префикса: «172.19.0.1/30». */
@@ -53,18 +55,30 @@ object CoreDns {
     const val FALLBACK = "1.1.1.1:53"
 
     fun endpoint(networkDns: List<String>): String {
-        val usable = networkDns.map { it.substringBefore('%') }.filter { usable(it) }
-        usable.firstOrNull { !it.contains(':') }?.let { return "$it:53" }
+        val usable = networkDns.mapNotNull(::usable)
+        usable.firstOrNull { ':' !in it }?.let { return "$it:53" }
         usable.firstOrNull()?.let { return "[$it]:53" }
         return FALLBACK
     }
 
-    private fun usable(address: String): Boolean {
-        if (address.isEmpty() || address == XrayConfig.TUN_DNS || address == "::1" || address.startsWith("127.")) {
-            return false
-        }
+    private val zone = Regex("[a-zA-Z0-9_.-]+")
+    private val own6 = IpAddress.parse(TunPlan.TUN_ADDRESS6)!!
 
-        return address.contains(':') || address.split('.').let { parts -> parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 } }
+    private fun usable(raw: String): String? {
+        val text = raw.substringBefore('%')
+        val ip = InetAddress.getByAddress(IpAddress.parse(text) ?: return null)
+        if (ip.isAnyLocalAddress || ip.isLoopbackAddress || ip.isMulticastAddress || ip.address.contentEquals(own6)) return null
+        if (ip.address.size == 4) {
+            // Включая IPv4 в записи ::ffff:a.b.c.d. getByAddress не делает запроса DNS.
+            val address = ip.hostAddress ?: return null
+            if (address == XrayConfig.TUN_DNS || address == XrayConfig.TUN_ADDRESS ||
+                address.startsWith("198.18.") || address.startsWith("198.19.") || address == "255.255.255.255"
+            ) return null
+            return address
+        }
+        // link-local IPv6 без интерфейса недостижим. Для глобального адреса зона не требуется.
+        if (!ip.isLinkLocalAddress) return text
+        return raw.takeIf { zone.matches(it.substringAfter('%', "")) }
     }
 }
 
@@ -78,14 +92,12 @@ class CoreDnsFollower(networkDns: List<String>) {
     var endpoint: String = CoreDns.endpoint(networkDns)
         private set
 
-    /** Сеть под туннелем сменилась или сменила DNS; новый адрес для ядра — или null, если он тот же. */
-    fun network(networkDns: List<String>): String? {
+    /** Запоминаем DNS только после подтверждения ядром. Повтор той же сети после сбоя снова вызовет change. */
+    fun update(networkDns: List<String>, change: (String) -> Boolean): Boolean {
         val next = CoreDns.endpoint(networkDns)
-        if (next == endpoint) {
-            return null
-        }
-
+        if (next == endpoint) return true
+        if (!change(next)) return false
         endpoint = next
-        return next
+        return true
     }
 }

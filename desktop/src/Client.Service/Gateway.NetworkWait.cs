@@ -73,13 +73,25 @@ public sealed partial class Gateway
                 Volatile.Read(ref _nudge).TrySetResult();
             }
         }
-        catch (ObjectDisposedException)
+        catch (ObjectDisposedException) when (_networkWaitStop.IsCancellationRequested)
         {
             // Остановка службы опередила обработчик события ОС.
         }
         catch (OperationCanceledException) when (_networkWaitStop.IsCancellationRequested)
         {
             // Остановка службы отменяет в том числе обработчик, ожидающий семафор.
+        }
+        catch (Exception error) when (IsRecoveryFailure(error))
+        {
+            // После перехода в Reconnecting ошибка остановки не должна оставить службу без цикла повтора.
+            if (!IsReconnecting(session))
+            {
+                RecoveryStopped(session, error);
+                return;
+            }
+
+            _journal.Add(JournalLevel.Warning, "service",
+                $"Остановка при потере сети не завершена ({error.GetType().Name}), повторим при восстановлении");
         }
         finally
         {

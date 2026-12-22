@@ -1,12 +1,19 @@
 package com.privategateway.client.vpn
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.privategateway.client.FakeBox
 import com.privategateway.client.Fixtures
+import com.privategateway.client.core.account.AccountApi
+import com.privategateway.client.core.settings.RoutingSettings
+import com.privategateway.client.core.settings.RuleAction
+import com.privategateway.client.core.settings.SiteRule
 import com.privategateway.client.core.servers.Latency
 import com.privategateway.client.core.servers.LatencyFailure
 import com.privategateway.client.core.servers.ProxyProtocol
@@ -103,6 +110,59 @@ class LatencyMeterTest {
     }
 
     @Test
+    fun `a delayed or cancelled reservation never starts and cannot cancel a newer request`() {
+        var bindings = 0
+        val noService = object : ContextWrapper(context) {
+            override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+                bindings++
+                return false
+            }
+        }
+        val worker = IsolatedLatencyWorker(noService, engine, monitor)
+        val network = SystemNetworkDns(noService).identity()
+        val old = worker.reserve(network)
+        val newer = worker.reserve(network)
+        old.cancel()
+        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { old.ping("{}", "") }
+        assertEquals(0, bindings)
+        assertNull(newer.ping("{}", ""))
+        assertEquals(1, bindings)
+        val cancelled = worker.reserve(network)
+        cancelled.cancel()
+        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { cancelled.ping("{}", "") }
+        assertEquals(1, bindings)
+    }
+
+    @Test
+    fun `changing transport settings during a request leaves the old measurements stale`() {
+        val (supported, _) = fill()
+        assertEquals(MeasureResult.Done, wait { meter.measure() })
+        val original = servers.latencyChecks.value
+        engine.during = {
+            val previous = wait { settings.tunnel.first() }
+            wait { settings.setTunnel(previous.copy(connection = previous.connection.copy(tlsFragment = true))) }
+        }
+        assertEquals(MeasureResult.Busy, wait { meter.measure() })
+        assertEquals(listOf(5, 2, 5), engine.calls)
+        for (id in supported) {
+            val current = servers.latencyChecks.value.getValue(id)
+            assertTrue(current.stale)
+            assertEquals(original.getValue(id).lastSuccessAt, current.lastSuccessAt)
+        }
+    }
+
+    @Test
+    fun `an interrupted refresh keeps only this pass completed rows current`() {
+        val (supported, _) = fill()
+        assertEquals(MeasureResult.Done, wait { meter.measure() })
+        engine.during = { if (engine.calls.size == 4) monitor.setBlocked(true) }
+        assertEquals(MeasureResult.Blocked, wait { meter.measure() })
+        val checks = servers.latencyChecks.value
+        assertTrue(supported.take(5).all { !checks.getValue(it).stale })
+        assertTrue(supported.drop(5).all { checks.getValue(it).stale && checks.getValue(it).lastSuccessMs != null })
+    }
+
+    @Test
     fun `a physical network change discards the result even if vpn session stays connected`() {
         val (supported, _) = fill()
         monitor.set(TunnelStatus(TunnelState.Connected, serverId = "active", since = 1))
@@ -112,6 +172,78 @@ class LatencyMeterTest {
         assertEquals(MeasureResult.Busy, wait { meter.measure() })
         val items = wait { servers.servers.first() }.associateBy { it.id }
         assertTrue(supported.all { items.getValue(it).latency == null })
+    }
+
+    @Test
+    fun `returning to the original network still invalidates a pending batch`() {
+        val (supported, _) = fill()
+        var current = "192.0.2.53"
+        val measuring = LatencyMeter(engine, servers, settings, monitor, NetworkDns { listOf(current) })
+        engine.during = {
+            current = "198.51.100.53"
+            measuring.networkChanged()
+            current = "192.0.2.53"
+            measuring.networkChanged()
+        }
+        assertEquals(MeasureResult.Busy, wait { measuring.measure() })
+        assertEquals(listOf(5), engine.calls)
+        assertTrue(supported.none { it in servers.latencyChecks.value })
+    }
+
+    @Test
+    fun `restricted routing uses only the allowed target and refuses to probe when none is allowed`() {
+        val (supported, unsupported) = fill()
+        val tunnel = wait { settings.tunnel.first() }
+        val routing = RoutingSettings(blockOthers = true)
+        wait { settings.setTunnel(tunnel.copy(routing = routing)) }
+        val allowed = CopyOnWriteArrayList<Boolean>()
+        val worker = LatencyWorker { request, dns ->
+            allowed += request.contains(AccountApi.SITE.resolve("/").toString()) && !request.contains(com.privategateway.client.core.xray.PingBatch.TARGET)
+            engine.ping(request, dns)
+        }
+        val measuring = LatencyMeter(worker, servers, settings, monitor, NetworkDns { emptyList() })
+        assertEquals(MeasureResult.Done, wait { measuring.measure() })
+        assertEquals(listOf(5, 2), engine.calls)
+        assertEquals(listOf(true, true), allowed)
+        val excluded = routing.copy(rules = listOf(SiteRule(AccountApi.SITE.host, RuleAction.Block)))
+        wait { settings.setTunnel(tunnel.copy(routing = excluded)) }
+        ShadowLog.clear()
+        assertEquals(MeasureResult.Done, wait { measuring.measure() })
+        assertEquals(listOf(5, 2), engine.calls)
+        val items = wait { servers.servers.first() }.associateBy { it.id }
+        assertTrue(supported.all { items.getValue(it).latency?.failure == LatencyFailure.CoreFailed })
+        assertEquals(LatencyFailure.Unsupported, items.getValue(unsupported).latency?.failure)
+        assertTrue(ShadowLog.getLogsForTag("PrivateGateway").any { "NoTunnelTarget" in it.msg })
+        assertEquals(LatencyProgress(8, 8), measuring.progress.value)
+    }
+
+    @Test
+    fun `no physical network means the check could not run rather than all servers refusing connections`() {
+        val (supported, _) = fill()
+        val missing = object : NetworkDns {
+            override fun current(): List<String> = error("no physical DNS")
+            override fun identity() = SystemNetworkDns.NO_NETWORK
+        }
+        val measuring = LatencyMeter(engine, servers, settings, monitor, missing)
+        assertEquals(MeasureResult.Done, wait { measuring.measure() })
+        assertTrue(engine.calls.isEmpty())
+        val items = wait { servers.servers.first() }.associateBy { it.id }
+        assertTrue(supported.all { items.getValue(it).latency?.failure == LatencyFailure.CoreFailed })
+    }
+
+    @Test
+    fun `a restored short timeout is not extended for the server list`() {
+        val (supported, _) = fill()
+        val tunnel = wait { settings.tunnel.first() }
+        wait { settings.setTunnel(tunnel.copy(connection = tunnel.connection.copy(connectTimeoutSeconds = 2))) }
+        val worker = LatencyWorker { request, _ ->
+            engine.ping(request, "")!!.replace("\"delay\":10", "\"delay\":2500")
+        }
+        val measuring = LatencyMeter(worker, servers, settings, monitor, NetworkDns { emptyList() })
+        assertEquals(MeasureResult.Done, wait { measuring.measure() })
+        val items = wait { servers.servers.first() }.associateBy { it.id }
+        assertEquals(LatencyFailure.NoResponse, items.getValue(supported.first()).latency?.failure)
+        assertEquals(20, items.getValue(supported[1]).latency?.ms)
     }
 
     @Test

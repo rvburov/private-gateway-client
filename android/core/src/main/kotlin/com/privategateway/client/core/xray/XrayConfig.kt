@@ -86,6 +86,7 @@ object XrayConfig {
     const val DIRECT_TAG = "direct"
     const val BLOCK_TAG = "block"
     const val DNS_TAG = "dns-out"
+    private const val RESOLVER_TAG = "dns-core"
     const val SUBSCRIPTION_TAG = "subscriptions-in"
     const val FRAGMENT_TAG = "fragment"
 
@@ -126,16 +127,27 @@ object XrayConfig {
      * @param tunFd дескриптор TUN от VpnService.
      */
     fun build(server: ServerDefinition, settings: CoreSettings, tunFd: Int, subscriptionProxy: SubscriptionProxy? = null, localOnly: Boolean = false): XrayConfigResult {
-        val outbound = if (localOnly) Outbound(
-            linkedMapOf("tag" to PROXY_TAG, "protocol" to "freedom", "settings" to linkedMapOf("domainStrategy" to if (settings.ipv6) "UseIPv4v6" else "UseIPv4", "finalRules" to listOf(linkedMapOf("action" to "allow")))),
-            null,
-        ) else outbound(server, settings)
+        val outbound = if (localOnly) Outbound(freedom(PROXY_TAG, settings), null) else outbound(server, settings)
         outbound.rejection?.let { return XrayConfigResult(null, it) }
 
+        // Для восстановленного имени Xray проверяет разрешенные IP на втором проходе IPIfNonMatch.
+        // Безусловный запрет TUN в конце первого прохода до него не допускает. В таком режиме
+        // выбираем блок как выход по умолчанию, чтобы отказ DNS тоже не давал доступа.
+        val blockByDefault = settings.fakeDns && settings.blockOthers && settings.rules.any {
+            it.action != RuleAction.Block && SitePattern.isAddress(it.pattern)
+        }
+        val block = linkedMapOf("tag" to BLOCK_TAG, "protocol" to "blackhole")
         val config = linkedMapOf<String, Any?>(
             "log" to linkedMapOf("loglevel" to settings.logLevel.xray, "access" to "none", "dnsLog" to false),
             "env" to linkedMapOf("xray.tun.fd" to tunFd.toString()),
-            "dns" to linkedMapOf("servers" to dnsServers(server, settings), "queryStrategy" to if (settings.ipv6) "UseIP" else "UseIPv4"),
+            "dns" to linkedMapOf(
+                "servers" to dnsServers(server, settings),
+                "queryStrategy" to if (settings.ipv6) "UseIP" else "UseIPv4",
+                // Отказ DNS для самого узла не должен отправить его имя в пул FakeDNS.
+                "disableFallbackIfMatch" to settings.fakeDns,
+            ).apply {
+                if (blockByDefault) put("tag", RESOLVER_TAG)
+            },
             "inbounds" to listOfNotNull(
                 linkedMapOf(
                     "tag" to TUN_TAG,
@@ -154,32 +166,41 @@ object XrayConfig {
                 },
             ),
             "outbounds" to listOfNotNull(
+                block.takeIf { blockByDefault },
                 outbound.json,
-                linkedMapOf(
-                    "tag" to DIRECT_TAG,
-                    "protocol" to "freedom",
-                    // С FakeDNS у соединения имя, а не адрес: его разрешает DNS этого конфига (через сервер), а не DNS
-                    // телефона; IPv4 раньше, IPv6 — запасным, как «Сначала IPv4» десктопа.
-                    "settings" to linkedMapOf(
-                        "domainStrategy" to when {
-                            !settings.ipv6 -> "UseIPv4"
-                            settings.fakeDns -> "UseIPv4v6"
-                            else -> "AsIs"
-                        },
-                    ),
-                ),
-                linkedMapOf("tag" to BLOCK_TAG, "protocol" to "blackhole"),
+                freedom(DIRECT_TAG, settings),
+                block.takeUnless { blockByDefault },
                 fragment().takeIf { outbound.json?.let { usesFragment(it) } == true },
                 // Запросы не A и AAAA — сразу отказ REFUSED, как раньше «nonIPQuery: reject» (DNS_RULES); без правил Xray 26 — пустой NOERROR.
                 linkedMapOf("tag" to DNS_TAG, "protocol" to "dns", "settings" to linkedMapOf("rules" to DNS_RULES)),
             ),
-            "routing" to linkedMapOf("domainStrategy" to routingStrategy(settings), "rules" to rules(settings, subscriptionProxy != null)),
+            "routing" to linkedMapOf("domainStrategy" to routingStrategy(settings), "rules" to rules(settings, subscriptionProxy != null, blockByDefault)),
         )
         if (settings.fakeDns) {
             config["fakedns"] = listOf(linkedMapOf("ipPool" to FAKE_DNS_POOL, "poolSize" to 65535))
         }
 
         return XrayConfigResult(JsonText.value(config), null)
+    }
+
+    /**
+     * В libXray сокеты ядра защищены от входа в TUN. При отказе DNS ядра UseIPv* может повторить запрос
+     * через DNS физической сети. Для имени из FakeDNS и режима «Только IPv4» такой повтор недопустим.
+     * В локальном фильтре роль основного выхода выполняет freedom, для него тоже нужен настоящий адрес.
+     */
+    private fun freedom(tag: String, settings: CoreSettings): Map<String, Any?> {
+        val strategy = when {
+            !settings.ipv6 -> "ForceIPv4"
+            settings.fakeDns || tag == PROXY_TAG -> "ForceIPv4v6"
+            else -> "AsIs"
+        }
+        return linkedMapOf<String, Any?>(
+            "tag" to tag,
+            "protocol" to "freedom",
+            "streamSettings" to linkedMapOf("sockopt" to linkedMapOf("domainStrategy" to strategy)),
+        ).apply {
+            if (tag == PROXY_TAG) put("settings", linkedMapOf("finalRules" to listOf(linkedMapOf("action" to "allow"))))
+        }
     }
 
     /**
@@ -207,9 +228,25 @@ object XrayConfig {
             return listOf(settings.dns)
         }
 
-        val host = server.host.trim('[', ']')
-        val real = if (literal(host) == null) {
-            listOf(linkedMapOf("address" to settings.dns, "domains" to listOf("full:$host"), "skipFallback" to true))
+        val names = linkedSetOf<String>()
+        fun include(address: String?) {
+            val host = address?.trim('[', ']')?.trimEnd('.')?.lowercase(Locale.ROOT) ?: return
+            if (host.isNotEmpty() && literal(host) == null) names.add("full:$host")
+        }
+
+        // У XHTTP прием может идти с другого сервера. SNI и заголовок Host адресами подключения не являются.
+        fun includeDownloads(extra: Map<*, *>?) {
+            val download = extra?.get("downloadSettings") as? Map<*, *> ?: return
+            include(download["address"] as? String)
+            for (key in listOf("xhttpSettings", "splithttpSettings")) {
+                val nested = download[key] as? Map<*, *> ?: continue
+                includeDownloads(nested["extra"] as? Map<*, *> ?: nested)
+            }
+        }
+        include(server.host)
+        if (server.transport.kind == TransportKind.Xhttp) includeDownloads(TransportParameterRules.extraForServer(server))
+        val real = if (names.isNotEmpty()) {
+            listOf(linkedMapOf("address" to settings.dns, "domains" to names.toList(), "skipFallback" to true))
         } else {
             emptyList()
         }
@@ -226,7 +263,7 @@ object XrayConfig {
         return if (settings.fakeDns && !needsAddress) "AsIs" else "IPIfNonMatch"
     }
 
-    private fun rules(settings: CoreSettings, subscriptionProxy: Boolean): List<Map<String, Any?>> {
+    private fun rules(settings: CoreSettings, subscriptionProxy: Boolean, blockByDefault: Boolean): List<Map<String, Any?>> {
         val rules = mutableListOf<Map<String, Any?>>()
         if (subscriptionProxy) {
             // Раньше LAN/DNS: даже подписка по частному адресу идет к выбранному серверу, без прямого выхода.
@@ -262,7 +299,7 @@ object XrayConfig {
             // «Все адреса сервиса» (решение 741) — домены сервиса из списка: базы geosite у ядра телефона нет.
             val service = ServiceSites.ofPattern(rule.pattern)
             rules.add(
-                linkedMapOf(
+                linkedMapOf<String, Any?>(
                     "type" to "field",
                     (if (address) "ip" else "domain") to when {
                         address -> listOf(rule.pattern)
@@ -274,7 +311,10 @@ object XrayConfig {
                         RuleAction.Block -> BLOCK_TAG
                         RuleAction.Proxy -> PROXY_TAG
                     },
-                ),
+                ).apply {
+                    // Прямое правило для подсети приложения не должно выводить из VPN запросы DNS самого Xray.
+                    if (rule.action == RuleAction.Direct) put("inboundTag", listOf(TUN_TAG))
+                },
             )
         }
 
@@ -285,7 +325,13 @@ object XrayConfig {
             val allowed = (AlwaysAllowed.domains + AccountApi.SITE.host).map { "domain:$it" }
             rules.add(linkedMapOf("type" to "field", "domain" to allowed, "outboundTag" to PROXY_TAG))
             rules.add(linkedMapOf("type" to "field", "network" to "udp", "port" to AlwaysAllowed.udpPorts.joinToString(","), "outboundTag" to PROXY_TAG))
-            rules.add(linkedMapOf("type" to "field", "inboundTag" to listOf(TUN_TAG), "network" to "tcp,udp", "outboundTag" to BLOCK_TAG))
+            if (blockByDefault) {
+                // Только встроенный DNS. Запросы программ с этим тегом прийти не могут.
+                // Явный локальный резолвер и ограничения адресов уже проверены выше.
+                rules.add(linkedMapOf("type" to "field", "inboundTag" to listOf(RESOLVER_TAG), "outboundTag" to PROXY_TAG))
+            } else {
+                rules.add(linkedMapOf("type" to "field", "inboundTag" to listOf(TUN_TAG), "network" to "tcp,udp", "outboundTag" to BLOCK_TAG))
+            }
         }
 
         return rules

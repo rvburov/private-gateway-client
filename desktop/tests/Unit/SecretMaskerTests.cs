@@ -54,6 +54,26 @@ public class SecretMaskerTests
     public void Name_and_password_in_a_proxy_address_are_hidden(string text, string masked) => SecretMasker.Mask(text).ShouldBe(masked);
 
     [Fact]
+    public void Gateway_mac_addresses_in_lists_and_single_values_are_hidden_without_cutting_ipv6()
+    {
+        const string text = "gateway_mac=[00:00:5e:00:53:01, 00-00-5E-00-53-02] MAC:00:00:5e:00:53:03 IPv6=2001:db8:11:22:33:44:55:66";
+        var masked = SecretMasker.Mask(text);
+        masked.ShouldBe("gateway_mac=[[MAC], [MAC]] MAC:[MAC] IPv6=2001:db8:11:22:33:44:55:66");
+        AddressMasker.Mask(masked).ShouldEndWith("IPv6=***");
+        SecretMasker.Mask(masked).ShouldBe(masked);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\Demo User\.vscode\extensions\demo.extension\bin\helper.exe")]
+    [InlineData(@"D:\\Users\\Demo User\\AppData\\Local\\Demo App\\worker.exe")]
+    [InlineData("d:/users/Пример/AppData/Roaming/Example/settings.json")]
+    public void Profile_paths_are_hidden_including_user_names_and_installed_programs(string path)
+    {
+        SecretMasker.Mask($"process=\"{path}\": access denied").ShouldBe($"process=\"{Hidden}\": access denied");
+        SecretMasker.Mask($"process={path}; network: missing default interface").ShouldBe($"process={Hidden}; network: missing default interface");
+    }
+
+    [Fact]
     public void Uuid_is_hidden()
     {
         SecretMasker.Mask("id=11111111-2222-3333-4444-55555555abcd;").ShouldBe($"id={Hidden};");
@@ -70,6 +90,7 @@ public class SecretMaskerTests
 
     [Theory]
     [InlineData("/home/user/private-gateway-client/artifacts/bin/service")]
+    [InlineData(@"C:\Program Files\Private Gateway\xray.exe")]
     [InlineData("служба запущена, ядро xray 25.10.15 готово")]
     [InlineData("0123456789abcdef0123456789abcdef0123456789abcdef")]
     public void Ordinary_text_paths_and_hashes_are_not_touched(string text)

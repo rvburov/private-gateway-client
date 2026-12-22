@@ -22,6 +22,9 @@ public sealed class LocalSiteFilterTests
         var config = XrayConfigBuilder.Build(request, new TunLink(10809, "test-only-tun-password", "127.0.0.1")).Config.ShouldNotBeNull();
         var exits = config["outbounds"]!.AsArray();
         exits[0]!["protocol"]!.GetValue<string>().ShouldBe("freedom");
+        exits[0]!["settings"]!["domainStrategy"].ShouldBeNull();
+        exits[0]!["streamSettings"]!["sockopt"]!["domainStrategy"]!.GetValue<string>().ShouldBe("UseIPv4",
+            "у локального фильтра нет удаленного сервера, стратегия прежняя");
         exits.OfType<JsonObject>().Select(exit => exit["protocol"]!.GetValue<string>()).All(protocol => protocol is "freedom" or "blackhole" or "dns").ShouldBeTrue();
         config.ToJsonString().ShouldNotContain("remote.example.com");
         config["routing"]!["rules"]!.AsArray().Any(rule => rule!["domain"] is JsonArray domains

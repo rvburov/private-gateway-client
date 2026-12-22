@@ -22,7 +22,10 @@ public sealed class CoreProcess : IDisposable
     private CoreProcess? _companion;
     private ExitSnapshot? _exit;
 
-    private sealed record ExitSnapshot(int Code);
+    private sealed record ExitSnapshot(int? Code);
+
+    // Зарегистрированный выход остается фактом, даже когда Windows уже не дает прочитать его код.
+    internal string ExitDetail => Volatile.Read(ref _exit)?.Code is { } code ? $"код {code}" : "код недоступен";
 
     private CoreProcess(Process process, CoreLedger? ledger)
     {
@@ -46,6 +49,10 @@ public sealed class CoreProcess : IDisposable
         try
         {
             Volatile.Write(ref _exit, new ExitSnapshot(_process.ExitCode));
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            Volatile.Write(ref _exit, new ExitSnapshot(null));
         }
         catch (InvalidOperationException)
         {
@@ -77,7 +84,7 @@ public sealed class CoreProcess : IDisposable
     /// <summary>Номер процесса — для журнала.</summary>
     public int Id => _id;
 
-    public int ExitCode => Volatile.Read(ref _exit)?.Code ?? _process.ExitCode;
+    public int ExitCode => Volatile.Read(ref _exit) is { } exit ? exit.Code ?? -1 : _process.ExitCode;
 
     /// <summary>Номер процесса ретранслятора (<see cref="Attach"/>) — для журнала; null — его нет.</summary>
     public int? CompanionId => Volatile.Read(ref _companion)?.Id;
@@ -92,6 +99,11 @@ public sealed class CoreProcess : IDisposable
         ArgumentNullException.ThrowIfNull(companion);
         Volatile.Write(ref _companion, companion);
         companion.Exited += (_, _) => Kill();
+        if (companion.HasExited)
+        {
+            // Ретранслятор мог завершиться, пока запускался Xray, еще до подписки.
+            Kill();
+        }
         if (_process.HasExited)
         {
             companion.Kill();
@@ -190,10 +202,15 @@ public sealed class CoreProcess : IDisposable
         {
             kill();
         }
-        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
         {
             if (!hasExited())
             {
+                // Kill(entireProcessTree: true) может объединить ошибки завершения нескольких процессов.
+                if (error is AggregateException)
+                {
+                    throw new IOException("Не завершено дерево процессов ядра", error);
+                }
                 throw;
             }
         }
@@ -216,9 +233,9 @@ public sealed class CoreProcess : IDisposable
                 _process.Kill(entireProcessTree: true);
             }
         }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
         {
-            // Вышел между проверкой и снятием или процесс уже освобожден.
+            // При уведомлении о выходе завершаем связанное ядро по возможности. StopAsync проверит остановку.
         }
     }
 

@@ -38,7 +38,10 @@ public sealed class CoreLedger(string path)
 
         lock (_gate)
         {
-            Write([.. Read().Where(e => e.Pid != process.Id), new Entry(process.Id, started, VpnTunnel.RealPath(executable))]);
+            if (Read() is { } entries)
+            {
+                Write([.. entries.Where(e => e.Pid != process.Id), new Entry(process.Id, started, VpnTunnel.RealPath(executable))]);
+            }
         }
     }
 
@@ -48,7 +51,7 @@ public sealed class CoreLedger(string path)
         lock (_gate)
         {
             var entries = Read();
-            if (entries.Any(e => e.Pid == pid))
+            if (entries is not null && entries.Any(e => e.Pid == pid))
             {
                 Write([.. entries.Where(e => e.Pid != pid)]);
             }
@@ -63,7 +66,11 @@ public sealed class CoreLedger(string path)
         lock (_gate)
         {
             var killed = new List<int>();
-            foreach (var entry in Read())
+            if (Read() is not { } entries)
+            {
+                return killed;
+            }
+            foreach (var entry in entries)
             {
                 if (Find(entry) is not { } process)
                 {
@@ -147,11 +154,11 @@ public sealed class CoreLedger(string path)
         return process;
     }
 
-    private List<Entry> Read()
+    private List<Entry>? Read()
     {
         try
         {
-            if (!File.Exists(path) || JsonNode.Parse(File.ReadAllText(path)) is not JsonArray json)
+            if (JsonNode.Parse(File.ReadAllText(path)) is not JsonArray json)
             {
                 return [];
             }
@@ -161,9 +168,15 @@ public sealed class CoreLedger(string path)
                 DateTime.Parse(e["started"]!.GetValue<string>(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
                 e["path"]!.GetValue<string>()))];
         }
-        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException or NullReferenceException or IOException)
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or JsonException or FormatException
+            or InvalidOperationException or NullReferenceException or OverflowException)
         {
             return [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Не заменять недоступный реестр пустым: в нем могут оставаться другие живые ядра.
+            return null;
         }
     }
 

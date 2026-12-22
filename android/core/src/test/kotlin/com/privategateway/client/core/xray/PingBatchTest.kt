@@ -195,6 +195,24 @@ class PingBatchTest {
     }
 
     @Test
+    fun `a reported success cannot override an error or exceed the chunk deadline`() {
+        fun reply(delay: String, error: String = "") =
+            """{"success":true,"data":{"results":[{"success":true,"delay":$delay,"error":"$error"}]}}"""
+
+        val target = PingTarget("a", reality)
+        val short = PingBatch.plan(listOf(target), CoreSettings(), timeoutSeconds = 3).chunks.single()
+        val long = PingBatch.plan(listOf(target), CoreSettings(), timeoutSeconds = 20).chunks.single()
+        assertEquals(Latency.of(1), short.results(reply("0"))["a"])
+        assertEquals(noResponse, short.results(reply("-1"))["a"])
+        assertEquals(noResponse, long.results(reply("2147483648"))["a"])
+        assertEquals(Latency.failed(LatencyFailure.NoResponse, LatencyReason.Tls), short.results(reply("17", "TLS handshake failed"))["a"])
+        assertEquals(Latency.failed(LatencyFailure.NoResponse, LatencyReason.Timeout), short.results(reply("3001"))["a"])
+        assertEquals(Latency.of(3001), long.results(reply("3001"))["a"])
+        val failed = """{"success":true,"error":"worker failed","data":{"results":[{"success":true,"delay":42}]}}"""
+        assertEquals(coreFailed, short.results(failed)["a"])
+    }
+
+    @Test
     fun `chunk results keep ids in order`() {
         val chunk = PingBatch.plan(listOf(PingTarget("a", reality), PingTarget("b", trojan), PingTarget("c", reality)), CoreSettings()).chunks.single()
         val response = """{"success":true,"data":{"results":[{"success":true,"delay":30},{"success":false,"delay":11000},{"success":true,"delay":7}]}}"""

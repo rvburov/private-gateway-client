@@ -224,12 +224,7 @@ public static class XrayConfigBuilder
         }
         CoreRejection? rejection = null;
         var outbound = request.LocalSiteFilter
-            ? new JsonObject
-            {
-                ["tag"] = ProxyTag,
-                ["protocol"] = "freedom",
-                ["settings"] = new JsonObject { ["domainStrategy"] = "UseIPv4", ["finalRules"] = AllowAll() },
-            }
+            ? Freedom(ProxyTag, "UseIPv4")
             : Outbound(request.ResolvedTransportServer ?? request.Server, request.Connection, relay, out rejection,
                 tun is not null && !NeedsRelay(request.Server) ? tun.ServerAddress : null);
         if (outbound is null)
@@ -263,25 +258,15 @@ public static class XrayConfigBuilder
         var outbounds = new JsonArray
         {
             outbound,
-            new JsonObject
+            // При сбое DNS ядра UseIPv* разрешает Xray спросить DNS ОС. Для имени из FakeDNS это снова адрес
+            // пула, а при «Только IPv4» ответ ОС может содержать IPv6. Force сохраняет порядок семейств без такого обхода.
+            Freedom(DirectTag, request.Protection.Addresses switch
             {
-                ["tag"] = DirectTag,
-                ["protocol"] = "freedom",
-                ["settings"] = new JsonObject
-                {
-                    ["finalRules"] = AllowAll(),
-                    // Имя из FakeDNS разрешает DNS этого конфига (через туннель), а не DNS ОС мимо него — с семейством по
-                    // «Приоритету адресов» и запасным вторым: при UseIP Xray берет случайный адрес из A и AAAA, и без IPv6
-                    // у провайдера часть соединений рвалась бы.
-                    ["domainStrategy"] = request.Protection.Addresses switch
-                    {
-                        AddressPreference.Ipv4Only => "UseIPv4",
-                        _ when !fakeDns => "AsIs",
-                        AddressPreference.PreferIpv6 => "UseIPv6v4",
-                        _ => "UseIPv4v6",
-                    },
-                },
-            },
+                AddressPreference.Ipv4Only => "ForceIPv4",
+                _ when !fakeDns => "AsIs",
+                AddressPreference.PreferIpv6 => "ForceIPv6v4",
+                _ => "ForceIPv4v6",
+            }),
             new JsonObject { ["tag"] = BlockTag, ["protocol"] = "blackhole" },
         };
         var fragment = !request.LocalSiteFilter && request.Connection.TlsFragment ? Fragment() : null;
@@ -618,6 +603,14 @@ public static class XrayConfigBuilder
     private static bool OnThisMachine(string address) => string.Equals(address.TrimEnd('.'), "localhost", StringComparison.OrdinalIgnoreCase)
         || IPAddress.TryParse(address.Trim('[', ']'), out var ip) && IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip);
 
+    private static JsonObject Freedom(string tag, string strategy) => new()
+    {
+        ["tag"] = tag,
+        ["protocol"] = "freedom",
+        ["settings"] = new JsonObject { ["finalRules"] = AllowAll() },
+        ["streamSettings"] = new JsonObject { ["sockopt"] = new JsonObject { ["domainStrategy"] = strategy } },
+    };
+
     private static JsonObject StreamObject(JsonObject outbound)
     {
         if (outbound["streamSettings"] is not JsonObject stream)
@@ -690,6 +683,9 @@ public static class XrayConfigBuilder
         return new JsonObject
         {
             ["servers"] = fakeDns ? new JsonArray(RealNames(request, server), "fakedns", server.DeepClone()) : new JsonArray(server),
+            // Без этого при сбое настоящего DNS проверка сети и сам сервер получают адрес из пула,
+            // а если FakeDNS пропущен, ядро повторно ждет тот же резолвер. Для остальных имен порядок прежний.
+            ["disableFallbackIfMatch"] = fakeDns,
             ["queryStrategy"] = protection.Ipv6Allowed ? "UseIP" : "UseIPv4",
         };
     }
@@ -790,7 +786,7 @@ public static class XrayConfigBuilder
             rules.Add(new JsonObject
             {
                 ["type"] = "field",
-                ["inboundTag"] = tunDns && request.Connection.VpnSystemProxy ? new JsonArray(InboundTag, LocalProxyTag) : new JsonArray(InboundTag),
+                ["inboundTag"] = ProgramInbounds(request, tunDns),
                 ["ip"] = new JsonArray("::/0"),
                 ["outboundTag"] = BlockTag,
             });
@@ -808,7 +804,7 @@ public static class XrayConfigBuilder
         {
             // Адрес и подсеть — условием IP: с ним сравнивается адрес соединения, а у имени — его адреса.
             var address = SitePattern.IsAddress(rule.Pattern);
-            rules.Add(new JsonObject
+            var site = new JsonObject
             {
                 ["type"] = "field",
                 [address ? "ip" : "domain"] = new JsonArray(address ? rule.Pattern : DomainCondition(rule.Pattern, rule.Exact)),
@@ -818,7 +814,15 @@ public static class XrayConfigBuilder
                     RuleAction.Block => BlockTag,
                     _ => ProxyTag,
                 },
-            });
+            };
+            if (rule.Action == RuleAction.Direct)
+            {
+                // «Напрямую» для сайта или подсети относится к программам. Даже если адрес публичного DNS
+                // попал в такую подсеть, запросы самого ядра остаются в туннеле. Исключения LAN стоят выше.
+                site["inboundTag"] = ProgramInbounds(request, tunDns);
+            }
+
+            rules.Add(site);
         }
 
         if (blockOthers)
@@ -828,6 +832,9 @@ public static class XrayConfigBuilder
 
         return new JsonObject { ["domainStrategy"] = NeedsAddressOfName(request) || !fakeDns ? "IPIfNonMatch" : "AsIs", ["rules"] = rules };
     }
+
+    private static JsonArray ProgramInbounds(CoreRequest request, bool tunDns) =>
+        tunDns && request.Connection.VpnSystemProxy ? new JsonArray(InboundTag, LocalProxyTag) : new JsonArray(InboundTag);
 
     /// <summary>
     /// «Остальные сайты: Блокировать» (решение 740) — после правил пользователя: «Пропускается всегда» (обновления, время,
@@ -846,7 +853,7 @@ public static class XrayConfigBuilder
             ["outboundTag"] = ProxyTag,
         });
         // Входы программ — как у закрытия IPv6: TUN (или прокси в режиме прокси) и дополнительный прокси режима VPN.
-        var inbounds = tunDns && request.Connection.VpnSystemProxy ? new JsonArray(InboundTag, LocalProxyTag) : new JsonArray(InboundTag);
+        var inbounds = ProgramInbounds(request, tunDns);
         rules.Add(new JsonObject { ["type"] = "field", ["inboundTag"] = inbounds, ["network"] = "tcp,udp", ["outboundTag"] = BlockTag });
     }
 

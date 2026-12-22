@@ -3,9 +3,39 @@ package com.privategateway.client.vpn
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /** Числа «Задержки»: медиана трех замеров и сколько кругов до сервера уходит на новое соединение (как у десктопа). */
 class TunnelDelayTest {
+    @Test
+    fun `only a complete successful HEAD counts and its content length does not consume the next reply`() {
+        val pair = "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n".byteInputStream()
+        assertTrue(delayHeadSucceeded(pair))
+        assertTrue(delayHeadSucceeded(pair))
+        for (status in listOf("HTTP/1.1 103 Hints", "HTTP/1.1 302 Found", "HTTP/1.1 503 Error", "broken 204", "HTTP/1.1 2000")) {
+            assertFalse(delayHeadSucceeded("$status\r\n\r\n".byteInputStream()), status)
+        }
+        assertFalse(delayHeadSucceeded("HTTP/1.1 200 OK\r\n".byteInputStream()))
+    }
+
+    @Test
+    fun `a change during either tunnel series invalidates all samples and stops further requests`() {
+        for (changedOnWarm in listOf(true, false)) {
+            var active = true
+            val calls = mutableListOf<Boolean>()
+            val result = delaySeries({ active }, { 18 }) { warm ->
+                calls += warm
+                if (warm == changedOnWarm) active = false
+                42
+            }
+            assertNull(result)
+            assertEquals(if (changedOnWarm) listOf(true) else listOf(true, false), calls)
+        }
+        val measured = delaySeries({ true }, { 10 }) { warm -> if (warm) 30 else 80 }
+        assertEquals(listOf(10, 30, 80), listOf(measured?.toServerMs, measured?.throughServerMs, measured?.newConnectionMs))
+    }
+
     @Test
     fun `median is the middle of the samples`() {
         assertEquals(42, DelayBreakdown.median(listOf(160, 38, 42)))

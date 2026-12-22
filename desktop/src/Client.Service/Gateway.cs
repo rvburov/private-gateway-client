@@ -790,7 +790,7 @@ public sealed partial class Gateway : IAsyncDisposable
             return;
         }
 
-        _ = WaitReadyAsync(session, core.Connection.ProxyPort, relayReady, TimeSpan.FromSeconds(core.Connection.ConnectTimeoutSeconds));
+        _ = WaitReadyAsync(session, core.Connection.ProxyPort, relayReady, TimeSpan.FromSeconds(core.Connection.ConnectTimeoutSeconds), _starting.Token);
     }
 
     /// <summary>
@@ -803,8 +803,8 @@ public sealed partial class Gateway : IAsyncDisposable
             _relay is { } relay ? [new RelayRoute(core.Server, relay)] : [], core.Connection.CoreLog, out var relayReady,
             xrayOutput: line => CoreOutput(session, "xray", line),
             relayOutput: line => _journal.Add(CoreLines.Level("sing-box", line), "sing-box", line));
-        process.Exited += (_, _) => OnCoreExited(session, process);
         _core = process;
+        process.Exited += (_, _) => OnCoreExited(session, process);
         _journal.Add(JournalLevel.Info, "service", "Ядро Xray запущено, процесс " + process.Id
             + (process.CompanionId is { } relayId ? ", ретранслятор sing-box для Hysteria2 и TUIC — процесс " + relayId : string.Empty));
         return relayReady;
@@ -894,9 +894,9 @@ public sealed partial class Gateway : IAsyncDisposable
         {
             return OtherVpn.Find(routes.DefaultRoutes(), SingBoxConfigBuilder.InterfaceName);
         }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidOperationException)
         {
-            _journal.Add(JournalLevel.Warning, "service", "Маршруты не прочитаны, другой VPN не проверен: " + e.Message);
+            _journal.Add(JournalLevel.Warning, "service", $"Маршруты не прочитаны, другой VPN не проверен ({e.GetType().Name})");
             return null;
         }
     }
@@ -1285,53 +1285,59 @@ public sealed partial class Gateway : IAsyncDisposable
     /// Готово, когда ядро открыло вход прокси, а ретранслятор Hysteria2 и TUIC, если он есть, — свои входы (<paramref name="relayReady"/>);
     /// не открыли за время ожидания — ошибка ядра.
     /// </summary>
-    private async Task WaitReadyAsync(int session, int port, Func<bool> relayReady, TimeSpan timeout)
+    private async Task WaitReadyAsync(int session, int port, Func<bool> relayReady, TimeSpan timeout, CancellationToken starting)
     {
-        var started = _time.GetTimestamp();
-        while (session == Volatile.Read(ref _session) && _time.GetElapsedTime(started) < timeout)
+        try
         {
-            try
+            var started = _time.GetTimestamp();
+            while (session == Volatile.Read(ref _session) && Status.State == ConnectionState.Connecting
+                && !starting.IsCancellationRequested && _time.GetElapsedTime(started) < timeout)
             {
                 if (relayReady())
                 {
-                    using var probe = new TcpClient();
-                    await probe.ConnectAsync(IPAddress.Loopback, port).ConfigureAwait(false);
-                    await ConfirmAsync(session, "Подключено: прокси на 127.0.0.1 готов").ConfigureAwait(false);
+                    try
+                    {
+                        using var probe = new TcpClient();
+                        await probe.ConnectAsync(IPAddress.Loopback, port, starting).ConfigureAwait(false);
+                    }
+                    catch (SocketException)
+                    {
+                        // Вход еще не открыт.
+                        await Task.Delay(TimeSpan.FromMilliseconds(100), _time, starting).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    if (!starting.IsCancellationRequested)
+                    {
+                        await ConfirmAsync(session, "Подключено: прокси на 127.0.0.1 готов").ConfigureAwait(false);
+                    }
                     return;
                 }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), _time, starting).ConfigureAwait(false);
             }
-            catch (SocketException)
+
+            lock (_gate)
             {
-                // Вход еще не открыт.
+                // После потери сети та же сессия уже может работать с новым ядром.
+                if (!starting.IsCancellationRequested && _status.State == ConnectionState.Connecting)
+                {
+                    Fail(session, ErrorCodes.CoreFailed, "Ядро не открыло вход прокси за " + timeout.TotalSeconds + " с");
+                }
             }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), _time).ConfigureAwait(false);
         }
-
-        Fail(session, ErrorCodes.CoreFailed, "Ядро не открыло вход прокси за " + timeout.TotalSeconds + " с");
+        catch (OperationCanceledException) when (starting.IsCancellationRequested)
+        {
+            // Завершение именно этой попытки, включая замену ядра в той же сессии.
+        }
+        catch (Exception error) when (IsRecoveryFailure(error) && !starting.IsCancellationRequested)
+        {
+            RecoveryStopped(session, error);
+        }
     }
 
-    /// <summary>
-    /// Ядро вышло: при подключении — «Ошибка», из «Защищено» — переподключение. Ядро, которое служба
-    /// уже заменила новым (переподключение), в состояние не вмешивается.
-    /// </summary>
-    private void OnCoreExited(int session, CoreProcess process)
-    {
-        if (session != Volatile.Read(ref _session)
-            || Volatile.Read(ref _core) is { } current && !ReferenceEquals(current, process))
-        {
-            return;
-        }
-
-        var message = "Ядро остановилось, код " + (process.HasExited ? process.ExitCode : 0);
-        if (Status.State == ConnectionState.Connected)
-        {
-            _ = LostAsync(session, ErrorCodes.CoreFailed, message);
-            return;
-        }
-
-        Fail(session, ErrorCodes.CoreFailed, message);
-    }
+    private void OnCoreExited(int session, CoreProcess process) =>
+        _ = LostAsync(session, ErrorCodes.CoreFailed, "Ядро остановилось, " + process.ExitDetail, process: process);
 
     /// <summary>
     /// Ядра поднялись — «Защищено» только после ответа сервера: проба через вход проверки ядра, прямо в выход сервера, не дольше
@@ -1367,7 +1373,7 @@ public sealed partial class Gateway : IAsyncDisposable
                 }
             }
 
-            if (answered && !Status.NetworkUnavailable && networkLoss == Volatile.Read(ref _networkLoss))
+            if (answered && !Status.NetworkUnavailable && networkLoss == Volatile.Read(ref _networkLoss) && CoreRunning())
             {
                 // Сначала системный прокси: «Защищено» в окне — когда браузеры уже идут через прокси. Запись в журнале — до
                 // смены состояния: кто увидел «Защищено», найдет ее и на диске, даже если служба сразу упадет.
@@ -1376,7 +1382,7 @@ public sealed partial class Gateway : IAsyncDisposable
                 lock (_gate)
                 {
                     // Событие сети обновляет статус без _switch: проверка и публикация должны быть атомарны с ним.
-                    if (!_status.NetworkUnavailable && networkLoss == Volatile.Read(ref _networkLoss))
+                    if (!_status.NetworkUnavailable && networkLoss == Volatile.Read(ref _networkLoss) && CoreRunning())
                     {
                         _journal.Add(JournalLevel.Info, "service", connected);
                         Move(s => s, ConnectionState.Connected);
@@ -1392,10 +1398,12 @@ public sealed partial class Gateway : IAsyncDisposable
             }
 
             var offlineFailure = Status.NetworkUnavailable || networkLoss != Volatile.Read(ref _networkLoss);
-            failureCode = offlineFailure ? ErrorCodes.NetworkUnavailable : ErrorCodes.ServerNotResponding;
+            var coreFailed = !offlineFailure && !CoreRunning();
+            failureCode = offlineFailure ? ErrorCodes.NetworkUnavailable : coreFailed ? ErrorCodes.CoreFailed : ErrorCodes.ServerNotResponding;
             if (_request is not { Connection.Reconnect: not ReconnectPolicy.Never })
             {
                 Fail(session, failureCode, offlineFailure ? "Внешняя сеть отключилась при подтверждении — переподключение выключено"
+                    : coreFailed ? "Ядро остановилось при подключении — переподключение выключено"
                     : "Сервер не ответил при подключении — переподключение выключено");
                 return;
             }
@@ -1403,6 +1411,7 @@ public sealed partial class Gateway : IAsyncDisposable
             _lostAt = _time.GetUtcNow();
             _journal.Add(JournalLevel.Warning, "service", offlineFailure
                 ? "Внешняя сеть отключилась при подтверждении — ожидаем восстановления сети"
+                : coreFailed ? "Ядро остановилось при подключении — переподключение к тому же серверу"
                 : "Сервер не ответил при подключении — переподключение к тому же серверу");
             Volatile.Write(ref _nudge, NewNudge());
             Move(s => s, ConnectionState.Reconnecting);
@@ -1452,10 +1461,11 @@ public sealed partial class Gateway : IAsyncDisposable
             {
                 return;
             }
-        }
 
-        _journal.Add(JournalLevel.Error, "service", $"{code}: {message}");
-        Move(s => s with { ErrorCode = code }, ConnectionState.Error);
+            // Поздний отказ не переводит в ошибку уже следующее подключение.
+            _journal.Add(JournalLevel.Error, "service", $"{code}: {message}");
+            Move(s => s with { ErrorCode = code }, ConnectionState.Error);
+        }
         _ = StopFailedAsync(session);
     }
 
@@ -1723,9 +1733,9 @@ public sealed partial class Gateway : IAsyncDisposable
         {
             _options.SystemDns?.Apply(tunnel.Subnet.Dns);
         }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            _journal.Add(JournalLevel.Warning, "service", "DNS ОС не направлен в туннель: " + e.Message);
+            _journal.Add(JournalLevel.Warning, "service", $"DNS ОС не направлен в туннель ({e.GetType().Name})");
         }
     }
 
@@ -1794,9 +1804,9 @@ public sealed partial class Gateway : IAsyncDisposable
         {
             _options.SystemDns?.Restore();
         }
-        catch (IOException e)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            _journal.Add(JournalLevel.Warning, "service", "DNS ОС не возвращен: " + e.Message);
+            _journal.Add(JournalLevel.Warning, "service", $"DNS ОС не возвращен ({e.GetType().Name})");
         }
     }
 
@@ -1841,20 +1851,29 @@ public sealed partial class Gateway : IAsyncDisposable
             {
                 return;
             }
-            _pendingTunnel = null;
             bool current;
             lock (_gate)
             {
                 current = session == _session && _status.State == ConnectionState.Connecting && !_status.NetworkUnavailable;
                 if (current)
                 {
+                    _pendingTunnel = null;
                     _tunnel = tunnel;
                 }
             }
 
             if (!current)
             {
-                await tunnel.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await tunnel.DisposeAsync().ConfigureAwait(false);
+                    _pendingTunnel = null;
+                }
+                catch (Exception error) when (IsRecoveryFailure(error))
+                {
+                    // Владение осталось у StopCoreAsync. Он повторит очистку перед новым запуском.
+                    _journal.Add(JournalLevel.Warning, "service", $"Остановка неподключенного туннеля не завершена ({error.GetType().Name})");
+                }
                 if (Status.NetworkUnavailable)
                 {
                     _ = SuspendForNetworkAsync(session, observedLoss: true);
@@ -1862,7 +1881,7 @@ public sealed partial class Gateway : IAsyncDisposable
                 return;
             }
 
-            tunnel.Exited += (_, _) => OnTunnelExited(session);
+            tunnel.Exited += (_, _) => OnTunnelExited(session, tunnel);
             _journal.Add(JournalLevel.Info, "service", $"Туннель поднят: Xray — процесс {tunnel.Processes.Xray}, sing-box — процесс {tunnel.Processes.SingBox}");
             if (tunnel.Relay is { } relay)
             {
@@ -2463,9 +2482,9 @@ public sealed partial class Gateway : IAsyncDisposable
         {
             return _options.CurrentNetwork?.Invoke();
         }
-        catch (Exception e) when (e is System.Net.NetworkInformation.NetworkInformationException or IOException or InvalidOperationException or PlatformNotSupportedException)
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException)
         {
-            _journal.Add(JournalLevel.Warning, "service", "Сеть машины не прочитана: " + e.Message);
+            _journal.Add(JournalLevel.Warning, "service", $"Сеть машины не прочитана ({e.GetType().Name})");
             return null;
         }
     }
