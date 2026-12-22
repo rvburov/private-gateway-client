@@ -7,7 +7,9 @@
 
 [Аудит Android 0.4.6 от 21 декабря](docs/operations/incidents/2026-12-21-android-links.md) — импорт ссылок, задержка, проверка туннеля и нижняя панель.
 
-Установка и первый запуск — [docs/user/guide.md](docs/user/guide.md); пока выпусков нет — там же «Сборка из исходников»:
+[Скачать клиент](https://private-gateway.duckdns.org/downloads) или открыть [выпуски GitHub](https://github.com/rvburov/private-gateway-client/releases).
+Установка, первый запуск и сборка из исходников описаны в [руководстве](docs/user/guide.md).
+Основные команды и зависимости —
 `git clone https://github.com/rvburov/private-gateway-client.git`, ядра, `dotnet build PrivateGateway.slnx`,
 `dotnet run --project desktop/src/Client.UI`. Запуск при разработке и сборка установщиков на Windows, macOS и Linux —
 [docs/development.md](docs/development.md).
@@ -242,6 +244,9 @@ artifacts/    # ignored
 - [x] 2026-12-22 Android. Согласовать цели замера и проверки подключения, отклонять устаревшие ответы,
   исправить DNS при раздельной маршрутизации и восстановление после смены сети.
   [Стенд TCP и XHTTP](docs/operations/incidents/2026-12-22-android-tunnel.md).
+- [x] 2026-12-22 выпущена [стабильная 0.4.8](https://github.com/rvburov/private-gateway-client/releases/tag/v0.4.8).
+  Сайт принял все шесть установщиков. Включено обновление для 100 % участников стабильного канала.
+  [Проверки Android, результаты длительных прогонов и подписи](docs/testing/soak.md#приемка-048--2026-12-22).
 - [ ] На Android проверить 0.4.8 с TUN на мобильной сети и Wi-Fi, с переходом туда и обратно,
   блоком без VPN и профилями, на которых раньше не открывались сайты.
 
